@@ -181,6 +181,12 @@ public nonisolated enum AppletReference {
         Pack zero-based indices into a separate buffer and call
         `encoder:drawIndexedPrimitives("triangle", indexCount, "uint16", indices, byteOffset)`.
         Use uint16 or uint32 indices. The optional offset defaults to zero and must align to the index size.
+        Both draw methods accept a final positive instance count (default 1). For example,
+        `encoder:drawIndexedPrimitives("triangle", 36, "uint16", indices, 0, 100)` draws 100 copies.
+        Add `instanceLayout` to the pipeline options for a stream of per-instance attributes. It uses
+        the same stride and attribute fields as `vertexLayout`, defaults to slot 1, and needs its own slot.
+        Number its shader attributes after the per-vertex attributes (eight total across both streams).
+        Bind one complete record per instance. Each copy counts toward the pass's 262144-vertex budget.
         Depth modes "less" and "lessEqual" enable depth writes. Each pass starts with depth 1.0.
         Draw objects that occlude one another in a single pass. Depth defaults to "none".
         Call `encoder:setRenderPipelineState(otherPipeline)` between draws to change shaders while

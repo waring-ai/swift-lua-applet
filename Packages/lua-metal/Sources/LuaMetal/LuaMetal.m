@@ -9,7 +9,7 @@
 #define DEPTH "lua-metal.depth"
 #define ENCODER "lua-metal.encoder"
 #define CONTEXT "lua-metal.context"
-enum { SlotCount = 8, MaxBytes = 4096, TextureBudget = 32 << 20 };
+enum { SlotCount = 8, MaxBytes = 4096, PassVertexLimit = 262144, TextureBudget = 32 << 20 };
 
 typedef struct {
     CFTypeRef object;
@@ -26,7 +26,7 @@ typedef struct {
     MetalHandle handle;
     StageBindings vertex, fragment;
     CFTypeRef depthState;
-    NSUInteger vertexSlot, vertexStride;
+    NSUInteger vertexSlot, vertexStride, instanceSlot, instanceStride;
 } Pipeline;
 
 typedef struct {
@@ -125,14 +125,14 @@ typedef struct {
     MTLVertexFormat formats[SlotCount];
 } VertexLayout;
 
-// Attribute zero is the first Lua array entry. Parse before creating any native resources.
-static VertexLayout vertexLayout(lua_State *L, int options) {
+// Parse both streams before creating any native resources.
+static VertexLayout readLayout(lua_State *L, int options, const char *field, int defaultSlot) {
     VertexLayout layout = {0};
-    lua_getfield(L, options, "vertexLayout");
+    lua_getfield(L, options, field);
     if (!lua_isnil(L, -1)) {
         luaL_checktype(L, -1, LUA_TTABLE);
         lua_getfield(L, -1, "slot");
-        lua_Integer slot = luaL_optinteger(L, -1, 0);
+        lua_Integer slot = luaL_optinteger(L, -1, defaultSlot);
         lua_pop(L, 1);
         lua_getfield(L, -1, "stride");
         lua_Integer stride = luaL_checkinteger(L, -1);
@@ -169,6 +169,20 @@ static VertexLayout vertexLayout(lua_State *L, int options) {
     return layout;
 }
 
+static void setLayout(MTLVertexDescriptor *descriptor, const VertexLayout *layout,
+                      NSUInteger firstAttribute, MTLVertexStepFunction step) {
+    if (!layout->count) return;
+    descriptor.layouts[layout->slot].stride = layout->stride;
+    descriptor.layouts[layout->slot].stepFunction = step;
+    descriptor.layouts[layout->slot].stepRate = 1;
+    for (NSUInteger i = 0; i < layout->count; i++) {
+        MTLVertexAttributeDescriptor *attribute = descriptor.attributes[firstAttribute + i];
+        attribute.format = layout->formats[i];
+        attribute.offset = layout->offsets[i];
+        attribute.bufferIndex = layout->slot;
+    }
+}
+
 static int makePipeline(lua_State *L) {
     Context *context = lua_touserdata(L, lua_upvalueindex(1));
     size_t length;
@@ -178,7 +192,7 @@ static int makePipeline(lua_State *L) {
     luaL_argcheck(L, length && length <= 65536, 1, "expected 1 to 65536 bytes of Metal source");
     static const char *const blends[] = {"replace", "alpha", "premultipliedAlpha", NULL};
     int blend, depth = 0;
-    VertexLayout layout = {0};
+    VertexLayout layout = {0}, instances = {0};
     if (lua_istable(L, 4)) {
         lua_getfield(L, 4, "blend");
         blend = luaL_checkoption(L, -1, "replace", blends);
@@ -187,7 +201,12 @@ static int makePipeline(lua_State *L) {
         lua_getfield(L, 4, "depth");
         depth = luaL_checkoption(L, -1, "none", depths);
         lua_pop(L, 1);
-        layout = vertexLayout(L, 4);
+        layout = readLayout(L, 4, "vertexLayout", 0);
+        instances = readLayout(L, 4, "instanceLayout", 1);
+        if (instances.count && layout.count && instances.slot == layout.slot)
+            return luaL_error(L, "vertex and instance layouts require distinct buffer slots");
+        if (layout.count + instances.count > SlotCount)
+            return luaL_error(L, "expected at most 8 vertex and instance attributes in total");
     } else {
         blend = luaL_checkoption(L, 4, "replace", blends);
     }
@@ -210,17 +229,15 @@ static int makePipeline(lua_State *L) {
             desc.fragmentFunction = [library newFunctionWithName:fragmentName];
             MTLRenderPipelineColorAttachmentDescriptor *color = desc.colorAttachments[0];
             color.pixelFormat = MTLPixelFormatBGRA8Unorm;
-            if (layout.count) {
+            if (layout.count || instances.count) {
                 MTLVertexDescriptor *vertices = [MTLVertexDescriptor vertexDescriptor];
-                vertices.layouts[layout.slot].stride = layout.stride;
-                for (NSUInteger i = 0; i < layout.count; i++) {
-                    vertices.attributes[i].format = layout.formats[i];
-                    vertices.attributes[i].offset = layout.offsets[i];
-                    vertices.attributes[i].bufferIndex = layout.slot;
-                }
+                setLayout(vertices, &layout, 0, MTLVertexStepFunctionPerVertex);
+                setLayout(vertices, &instances, layout.count, MTLVertexStepFunctionPerInstance);
                 desc.vertexDescriptor = vertices;
                 pipeline->vertexSlot = layout.slot;
                 pipeline->vertexStride = layout.stride;
+                pipeline->instanceSlot = instances.slot;
+                pipeline->instanceStride = instances.stride;
             }
             id<MTLDepthStencilState> depthState = nil;
             if (depth) {
@@ -431,8 +448,18 @@ static MTLPrimitiveType primitive(lua_State *L) {
     return types[luaL_checkoption(L, 2, NULL, modes)];
 }
 
-static void validateDraw(lua_State *L, Encoding *scope, NSUInteger count) {
-    if (scope->draws >= 256 || scope->vertices + count > 262144) luaL_error(L, "Metal draw limit reached");
+static NSUInteger instanceCount(lua_State *L, int argument) {
+    lua_Integer count = luaL_optinteger(L, argument, 1);
+    luaL_argcheck(L, count > 0, argument, "invalid instance count");
+    return (NSUInteger)count;
+}
+
+static void validateDraw(lua_State *L, Encoding *scope, NSUInteger count, NSUInteger instances) {
+    if (scope->draws >= 256 || instances > (PassVertexLimit - scope->vertices) / count)
+        luaL_error(L, "Metal draw limit reached");
+    Pipeline *pipeline = scope->pipeline;
+    if (pipeline->instanceStride && instances > scope->vertex.buffers[pipeline->instanceSlot] / pipeline->instanceStride)
+        luaL_error(L, "instance count exceeds bound instance layout data");
     for (int i = 0; i < SlotCount; i++) {
         if (scope->vertex.buffers[i] < scope->pipeline->vertex.buffers[i] ||
             scope->fragment.buffers[i] < scope->pipeline->fragment.buffers[i])
@@ -458,11 +485,12 @@ static int draw(lua_State *L) {
     lua_Integer start = luaL_checkinteger(L, 3), count = luaL_checkinteger(L, 4);
     luaL_argcheck(L, start >= 0 && start <= 65535, 3, "invalid vertex start");
     luaL_argcheck(L, count > 0 && count <= 65535, 4, "invalid vertex count");
-    validateDraw(L, scope, count);
+    NSUInteger instances = instanceCount(L, 5);
+    validateDraw(L, scope, count, instances);
     validateVertex(L, scope, start + count - 1);
     scope->draws++;
-    scope->vertices += count;
-    [scope->encoder drawPrimitives:mode vertexStart:start vertexCount:count];
+    scope->vertices += count * instances;
+    [scope->encoder drawPrimitives:mode vertexStart:start vertexCount:count instanceCount:instances];
     return 0;
 }
 
@@ -479,7 +507,8 @@ static int drawIndexed(lua_State *L) {
     NSUInteger size = wide ? sizeof(uint32_t) : sizeof(uint16_t);
     luaL_argcheck(L, offset >= 0 && offset % size == 0 && (NSUInteger)offset <= buffer.length &&
                   (NSUInteger)count <= (buffer.length - offset) / size, 6, "invalid index buffer range or alignment");
-    validateDraw(L, scope, count);
+    NSUInteger instances = instanceCount(L, 7);
+    validateDraw(L, scope, count, instances);
     if (scope->pipeline->vertexStride) {
         const void *indices = (const uint8_t *)buffer.contents + offset;
         NSUInteger maximum = 0;
@@ -491,9 +520,9 @@ static int drawIndexed(lua_State *L) {
     }
     pinResource(L, 5);
     scope->draws++;
-    scope->vertices += count;
+    scope->vertices += count * instances;
     [scope->encoder drawIndexedPrimitives:mode indexCount:count indexType:wide ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16
-                              indexBuffer:buffer indexBufferOffset:offset];
+                              indexBuffer:buffer indexBufferOffset:offset instanceCount:instances];
     return 0;
 }
 

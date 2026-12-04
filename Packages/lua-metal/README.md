@@ -60,13 +60,35 @@ encoder:setVertexBuffer(0, vertices)
 encoder:drawIndexedPrimitives("triangle", 36, "uint16", indices)
 ```
 
-The fourth pipeline argument accepts an options table with optional `blend`, `depth`, and `vertexLayout` fields. The original blend-string form still works. A layout describes one interleaved per-vertex stream bound at `slot` (default 0). List 1–8 attributes in shader attribute order. Formats are `float`, `float2`, `float3`, and `float4`. Attribute offsets and stride are in bytes and must be multiples of four. Each attribute must fit inside the stride (4–2048 bytes). Supply complete vertex records. Uniforms can use other vertex buffer slots.
+The fourth pipeline argument accepts an options table with optional `blend`, `depth`, `vertexLayout`, and `instanceLayout` fields. The original blend-string form still works. The vertex layout describes one interleaved per-vertex stream bound at `slot` (default 0). List 1–8 attributes in shader attribute order. Formats are `float`, `float2`, `float3`, and `float4`. Attribute offsets and stride are in bytes and must be multiples of four. Each attribute must fit inside the stride (4–2048 bytes). Supply complete vertex records. Uniforms can use other vertex buffer slots.
 
 Index buffers are ordinary immutable `metal.makeBuffer` objects. Pack zero-based indices with `string.pack("<I2", index)` or `string.pack("<I4", index)`. Each indexed draw takes 1–65535 indices. The optional byte offset must align to the index size. The module checks the selected index range and, for declared vertex layouts, checks that every referenced vertex fits the bound stream. Indexed and non-indexed draws share a pass budget.
 
 Depth defaults to `"none"`. With `"less"` or `"lessEqual"`, passing fragments write depth to a private Depth32Float attachment sized to the color target. Each pass clears depth to 1.0, including `renderInto(..., "load")`, which loads color. Submit objects that should occlude each other in the same pass. Depth storage counts toward the texture budget for both live and offscreen rendering.
 
 Call `encoder:setRenderPipelineState(otherPipeline)` between draws in `render`, `renderInto`, or `present`. The switch preserves color, depth, and bound resources. Each draw checks the current bindings against its pipeline’s shader arguments and vertex layout. The first pipeline determines whether the pass has a depth attachment. Within a depth-tested pass you can switch between `"less"` and `"lessEqual"`. In a color-only pass every pipeline must use `"none"`. An incompatible switch raises a Lua error and leaves the previous pipeline active.
+
+## Instanced drawing
+
+[InstancedCubes.lua](Examples/InstancedCubes.lua) draws a grid of 100 colored cubes in one indexed call. The mesh supplies each corner and its shade. A second buffer supplies one center and color per cube.
+
+```lua
+local pipeline = metal.makeRenderPipelineState(shader, "project", "surface", {
+    vertexLayout = {stride = 12, attributes = {{format = "float3"}}},
+    instanceLayout = {stride = 20, attributes = {
+        {format = "float2"},             -- [[attribute(1)]] center
+        {format = "float3", offset = 8}  -- [[attribute(2)]] color
+    }}
+})
+-- Inside the render callback:
+encoder:setVertexBuffer(0, mesh)
+encoder:setVertexBuffer(1, instances)
+encoder:drawIndexedPrimitives("triangle", 36, "uint16", indices, 0, 100)
+```
+
+`instanceLayout` uses the same formats, offsets, and stride rules as `vertexLayout`. Its slot defaults to 1 and must differ from the vertex stream's slot. Its attributes follow all per-vertex attributes in MSL numbering, with up to eight attributes across both layouts. The stream advances once per instance, starting at its bound offset. Shaders can also use `[[instance_id]]` without declaring an instance stream.
+
+Both draw methods accept an optional positive integer instance count, defaulting to 1. For indexed draws, pass zero or `nil` for the index byte offset when specifying only the instance count. Each instanced call counts as one draw. Its vertex or index count multiplied by its instance count is charged to the pass's 262144-vertex budget.
 
 ## Live applet frames
 
@@ -96,8 +118,8 @@ Each frame allows 16 passes including presentation. Lua-created textures have th
 | `setVertexBuffer`, `setFragmentBuffer` | Slot, buffer created by `metal.makeBuffer(bytes)`, optional 256-byte-aligned byte offset |
 | `setVertexTexture`, `setFragmentTexture` | Slot and a texture for a read-only MSL `texture2d<float>` or `texture2d<half>` |
 | `setVertexSamplerState`, `setFragmentSamplerState` | Slot and a sampler from `metal.makeSamplerState` |
-| `drawPrimitives` | Primitive name, zero-based vertex start, vertex count |
-| `drawIndexedPrimitives` | Primitive name, index count, `"uint16"` or `"uint32"`, index buffer, optional byte offset (default 0) |
+| `drawPrimitives` | Primitive name, zero-based vertex start, vertex count, optional instance count |
+| `drawIndexedPrimitives` | Primitive name, index count, `"uint16"` or `"uint32"`, index buffer, optional byte offset (default 0), optional instance count |
 
 Primitives are `point`, `line`, `lineStrip`, `triangle`, and `triangleStrip`. Each stage has independent buffer, texture, and sampler slots 0–7. Explicit MSL buffer arguments are fixed-size, read-only, and at most 4096 bytes each. A vertex layout can fetch attributes from a larger buffer. A draw checks the bound data against Metal pipeline reflection.
 

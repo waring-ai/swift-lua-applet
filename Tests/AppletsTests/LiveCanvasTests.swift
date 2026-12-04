@@ -25,7 +25,7 @@ struct LiveCanvasTests {
         let script = try folder.write(code + "\n" + extra, to: "Applets/Main.lua")
         let session = AppletSession(script: script, files: folder.url, configure: configure)
         await session.reload()
-        try #require(session.problem == nil)
+        try #require(session.problem == nil, "\(session.problem?.message ?? "")")
         return session
     }
 
@@ -63,6 +63,115 @@ struct LiveCanvasTests {
 
     private func firstPixel(_ texture: MTLTexture) throws -> [UInt8] {
         try pixels(texture, width: 1, height: 1)
+    }
+
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func oneInstancedDrawMatchesOneHundredIndividualCubes() async throws {
+        let grid = try await loadExample(name: "InstancedCubes")
+        defer { grid.stop() }
+        let reference = try await loadExample(name: "InstancedCubes", extra: """
+            function render()
+                return ui.canvas{ id = "grid", on_frame = function(frame)
+                    metal.present(pipeline, function(e)
+                        bindScene(e, frame)
+                        for row = 0, 9 do
+                            for column = 0, 9 do
+                                e:setVertexBytes(1, instanceRecord(row, column))
+                                e:drawIndexedPrimitives("triangle", 36, "uint16", elements)
+                            end
+                        end
+                    end)
+                end }
+            end
+            """)
+        defer { reference.stop() }
+        let size = 200
+        func renderPixels(_ session: AppletSession) async throws -> [UInt8] {
+            let texture = try target(width: size, height: size)
+            let error = await session.drawFrame(
+                LiveCanvasFrame(target: texture),
+                id: "grid",
+                revision: session.frameRevision,
+                elapsed: 0
+            )
+            try #require(error == nil)
+            return try pixels(texture, width: size, height: size)
+        }
+
+        let actual = try await renderPixels(grid)
+        let expected = try await renderPixels(reference)
+        #expect(actual.elementsEqual(expected))
+        var colors = Set<[UInt8]>()
+        for row in 0..<10 {
+            for column in 0..<10 {
+                let center = ((row * 20 + 10) * size + column * 20 + 10) * 4
+                colors.insert(Array(actual[center..<center + 3]))
+            }
+        }
+        #expect(colors.count == 100)
+        #expect(!colors.contains([0, 0, 0]))
+    }
+
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func validatesInstanceRecordsAndChargesAllInstancesToThePass() async throws {
+        let session = try await loadExample(name: "InstancedCubes", extra: """
+            local function rejects(message, fn)
+                local ok, err = pcall(fn)
+                assert(not ok and tostring(err):find(message, 1, true), tostring(err))
+            end
+            local attr = {format = "float"}
+            local stream = {stride = 4, slot = 0, attributes = {attr}}
+            rejects("distinct buffer slots", function()
+                metal.makeRenderPipelineState(source, "project", "surface", {vertexLayout = stream, instanceLayout = stream})
+            end)
+            rejects("at most 8", function()
+                local many = {stride = 4, slot = 1, attributes = {attr, attr, attr, attr, attr, attr, attr, attr}}
+                metal.makeRenderPipelineState(source, "project", "surface", {vertexLayout = stream, instanceLayout = many})
+            end)
+            local target = metal.makeTexture(96, 96, string.rep(string.char(0), 96 * 96 * 4))
+            local pair = instanceRecord(4, 4) .. instanceRecord(4, 5)
+            local padded = metal.makeBuffer(string.rep("x", 256) .. pair)
+            local function triangles(indexed)
+                return metal.renderInto(pipeline, target, function(e)
+                    bindScene(e, {elapsed = 0, width = 96, height = 96})
+                    e:setVertexBuffer(1, padded, 256)
+                    local function draw(count)
+                        if indexed then e:drawIndexedPrimitives("triangle", 3, "uint16", elements, nil, count)
+                        else e:drawPrimitives("triangle", 0, 3, count) end
+                    end
+                    rejects("instance layout data", function() draw(3) end)
+                    rejects("instance count", function() draw(0) end)
+                    rejects("instance count", function() draw(-1) end)
+                    rejects("draw limit", function() draw(math.maxinteger) end)
+                    draw(2)
+                end, "clear"):readPixels()
+            end
+            local nonIndexed = triangles(false)
+            assert(nonIndexed == triangles(true))
+            local function hasColor(x0, x1)
+                for y = 0, 95 do
+                    for x = x0, x1 do
+                        if nonIndexed:byte(1 + 4 * (96 * y + x)) > 0 then return true end
+                    end
+                end
+            end
+            assert(hasColor(0, 47) and hasColor(48, 95))
+
+            local simple = [=[
+            #include <metal_stdlib>
+            using namespace metal;
+            vertex float4 v(uint i [[instance_id]]) { return float4(float(i & 1), 0, 0, 1); }
+            fragment float4 f() { return 1; }
+            ]=]
+            local flat = metal.makeRenderPipelineState(simple, "v", "f")
+            metal.render(flat, 1, 1, function(e)
+                e:drawPrimitives("triangle", 0, 4, 32768)
+                rejects("draw limit", function() e:drawIndexedPrimitives("triangle", 4, "uint16", elements, 0, 32769) end)
+                e:drawIndexedPrimitives("triangle", 4, "uint16", elements, 0, 32768)
+                rejects("draw limit", function() e:drawPrimitives("triangle", 0, 3) end)
+            end)
+            """)
+        session.stop()
     }
 
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
