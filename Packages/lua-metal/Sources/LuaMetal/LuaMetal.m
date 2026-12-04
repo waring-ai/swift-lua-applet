@@ -60,6 +60,7 @@ static int releasePipeline(lua_State *L) {
 
 static int releaseContext(lua_State *L) {
     Context *context = lua_touserdata(L, 1);
+    if (context->indirectCountPipeline) CFRelease(context->indirectCountPipeline);
     if (context->queue) CFRelease(context->queue);
     return 0;
 }
@@ -356,7 +357,7 @@ BufferStorage *bufferStorage(lua_State *L, int argument) {
 }
 
 // Buffer versions and texture upload staging share the context's buffer budget.
-static BufferStorage *newBufferStorage(lua_State *L, int contextIndex, size_t count) {
+BufferStorage *newBufferStorage(lua_State *L, int contextIndex, size_t count) {
     Context *context = lua_touserdata(L, contextIndex);
     size_t cost = (count + 4095) & ~(size_t)4095;
     if (context->bufferBytes + cost > ResourceBudget) lua_gc(L, LUA_GCCOLLECT);
@@ -372,7 +373,7 @@ static BufferStorage *newBufferStorage(lua_State *L, int contextIndex, size_t co
     return storage;
 }
 
-static void retainBuffer(BufferStorage *storage, id<MTLBuffer> buffer) {
+void retainBuffer(BufferStorage *storage, id<MTLBuffer> buffer) {
     if (buffer) {
         storage->handle.object = CFRetain((__bridge CFTypeRef)buffer);
         *storage->handle.usage += storage->handle.cost;
@@ -677,6 +678,23 @@ static int draw(lua_State *L) {
     scope->draws++;
     scope->vertices += count * instances;
     [scope->encoder drawPrimitives:mode vertexStart:start vertexCount:count instanceCount:instances];
+    return 0;
+}
+
+static int drawIndirect(lua_State *L) {
+    Encoding *scope = active(L);
+    MTLPrimitiveType mode = primitive(L);
+    IndirectDraw *draw = luaL_checkudata(L, 3, INDIRECT_DRAW);
+    lua_getiuservalue(L, 3, 1);
+    BufferStorage *arguments = luaL_checkudata(L, -1, BUFFER_STORAGE);
+    checkResourceOwner(L, -1, scope->context);
+    validateDraw(L, scope, draw->count, draw->maximumInstances);
+    validateVertex(L, scope, draw->start + draw->count - 1);
+    pinResource(L, 3);
+    scope->draws++;
+    scope->vertices += draw->count * draw->maximumInstances;
+    [scope->encoder drawPrimitives:mode indirectBuffer:(__bridge id<MTLBuffer>)arguments->handle.object
+              indirectBufferOffset:0];
     return 0;
 }
 
@@ -1168,6 +1186,7 @@ int luaopen_metal(lua_State *L) {
     luaL_checkversion(L);
     metatable(L, CONTEXT, releaseContext);
     metatable(L, BUFFER_STORAGE, releaseHandle);
+    metatable(L, INDIRECT_DRAW, NULL);
     metatable(L, BUFFER, NULL);
     luaL_getmetatable(L, BUFFER);
     lua_newtable(L);
@@ -1197,7 +1216,7 @@ int luaopen_metal(lua_State *L) {
         {"setVertexSamplerState", setVertexSampler}, {"setFragmentSamplerState", setFragmentSampler},
         {"setVertexBuffer", setVertexBuffer}, {"setFragmentBuffer", setFragmentBuffer},
         {"setVertexBytes", setVertexBytes}, {"setFragmentBytes", setFragmentBytes},
-        {"drawPrimitives", draw}, {"drawIndexedPrimitives", drawIndexed}, {NULL, NULL}
+        {"drawPrimitivesIndirect", drawIndirect}, {"drawPrimitives", draw}, {"drawIndexedPrimitives", drawIndexed}, {NULL, NULL}
     };
     luaL_newlib(L, methods);
     lua_setfield(L, -2, "__index");
@@ -1215,6 +1234,7 @@ int luaopen_metal(lua_State *L) {
     lua_pushvalue(L, -1);
     lua_rawsetp(L, LUA_REGISTRYINDEX, &contextKey);
     const luaL_Reg functions[] = {
+        {"makeIndirectDraw", makeIndirectDraw}, {"updateIndirectDraw", updateIndirectDraw},
         {"compute2D", compute2D}, {"makeComputeTexture", makeComputeTexture},
         {"makeComputePipelineState", makeComputePipeline}, {"compute", compute}, {"makeComputeBuffer", makeComputeBuffer},
         {"makeBuffer", makeBuffer}, {"makeRenderPipelineState", makeRenderPipeline}, {"makeTexture", makeTexture},

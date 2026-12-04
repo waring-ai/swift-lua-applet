@@ -6,6 +6,7 @@
 #define PIPELINE "lua-metal.pipeline"
 #define COMPUTE_PIPELINE "lua-metal.compute-pipeline"
 #define BUFFER "lua-metal.buffer"
+#define INDIRECT_DRAW "lua-metal.indirect-draw"
 #define BUFFER_STORAGE "lua-metal.buffer-storage"
 #define TEXTURE "lua-metal.texture"
 #define SAMPLER "lua-metal.sampler"
@@ -27,7 +28,7 @@ typedef struct {
 } BufferStorage;
 
 typedef struct {
-    CFTypeRef queue;
+    CFTypeRef queue, indirectCountPipeline;
     size_t textureBytes, bufferBytes, pipelines, samplers;
     BOOL rendering;
     __unsafe_unretained id<MTLCommandBuffer> frameCommand;
@@ -36,7 +37,15 @@ typedef struct {
     BOOL frameFailed, presented;
 } Context;
 
+typedef struct {
+    NSUInteger start, count, maximumInstances;
+} IndirectDraw;
+
 #pragma GCC visibility push(hidden)
+BufferStorage *newBufferStorage(lua_State *L, int contextIndex, size_t count);
+void retainBuffer(BufferStorage *storage, id<MTLBuffer> buffer);
+int makeIndirectDraw(lua_State *L);
+int updateIndirectDraw(lua_State *L);
 void *newHandle(lua_State *L, const char *type, size_t size);
 id<MTLCommandQueue> queueFor(Context *context);
 BufferStorage *bufferStorage(lua_State *L, int argument);

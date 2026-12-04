@@ -185,6 +185,13 @@ public nonisolated enum AppletReference {
         an instance stream for the next draw. Use ordinary buffers for index data and Lua writes.
         Outside a frame a dispatch waits for completion. Discarding an unsubmitted live frame discards its kernels.
 
+        For GPU-selected instance counts create `draw = metal.makeIndirectDraw(vertexStart, vertexCount, maxInstances)`.
+        Between passes call `metal.updateIndirectDraw(draw, counts, byteOffset)` after the culling kernel.
+        The GPU reads an aligned uint32 from the compute buffer (offset defaults to zero) and clamps it to maxInstances.
+        Bind the mesh and compacted instance stream, then call `encoder:drawPrimitivesIndirect("triangle", draw)`.
+        A new handle starts at zero instances. Each draw reserves vertexCount * maxInstances vertices.
+        Each update uses one pass and is discarded along with an unsubmitted live frame.
+
         For a 2D simulation call `metal.compute2D(kernel, width, height, buffers, textures)` with
         at most 262144 total threads. Buffers and textures use separate zero-based slots 0–7.
         Create outputs with `metal.makeComputeTexture(width, height, "rg16Float", bytes)` for pairs of

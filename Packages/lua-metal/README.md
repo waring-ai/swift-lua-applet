@@ -181,6 +181,27 @@ For a buffer binding, supply at least one complete MSL record per dispatched thr
 
 Call `metal.compute` between passes. In a live frame it consumes one pass and runs in submission order on the same command buffer as presentation. If the host discards the frame before submission, its kernels never update the buffers. Outside a live frame the call waits for completion, so standalone Lua can use the same kernel followed by `metal.render`.
 
+## GPU-driven indirect drawing
+
+[AsteroidField.lua](Examples/AsteroidField.lua) flies through 3,584 asteroids. A compute kernel tests each bounding sphere against the camera view and compacts visible rocks into two instance streams. The frame draws nearby rocks as faceted meshes and distant rocks as camera-facing quads. Both draws consume GPU-generated counts from the same frame.
+
+```lua
+-- Create once. The initial instance count is zero.
+local rocks = metal.makeIndirectDraw(0, 60, capacity) -- vertexStart, vertexCount, maxInstances
+
+-- After your culling kernel writes a uint32 into counts, and before the render pass:
+metal.updateIndirectDraw(rocks, counts, 0)           -- optional byte offset, default zero
+metal.present(pipeline, function(e)
+    e:setVertexBuffer(0, mesh)
+    e:setVertexBuffer(1, visibleInstances)
+    e:drawPrimitivesIndirect("triangle", rocks)
+end)
+```
+
+`counts` must be a compute buffer with four bytes available at the aligned offset. The GPU copies the smaller of the unsigned count and the declared maximum into an opaque argument buffer. A zero count draws nothing. Updating consumes one compute pass. Live updates follow command-buffer order and take effect on submission. Standalone updates wait for completion. Reuse the handle across draws and frames.
+
+An indirect draw uses a fixed, non-indexed vertex range and starts at instance zero. Each call reserves one draw and `vertexCount * maxInstances` vertices, even when the GPU selects zero. Bind enough mesh and instance data for the declared range and capacity. Each handle is charged to the buffer budget. The instance stream and count are independent: the culling kernel must keep its own writes inside the stream capacity.
+
 ## 2D compute and writable textures
 
 [ReactionDiffusion.lua](Examples/ReactionDiffusion.lua) evolves two chemical concentrations on a 256 × 256 grid. Four Gray–Scott steps alternate between two RG16Float textures, then a fragment shader samples the result. The even step count puts each completed frame back in the same texture. Discarding an unsubmitted frame preserves the last displayed field.
