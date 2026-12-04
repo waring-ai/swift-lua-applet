@@ -195,7 +195,7 @@ if metal.supportsRaytracing() then
 end
 ```
 
-Check `metal.supportsRaytracing()` on the rendering device before building a scene. Supply a nonempty string of tightly packed little-endian float32 XYZ positions, 36 bytes per triangle and up to 4 MiB total. All coordinates must be finite. The constructor builds one immutable primitive acceleration structure synchronously outside any frame or pass. Triangle order determines the zero-based primitive ID.
+Check `metal.supportsRaytracing()` on the rendering device before building a scene. Supply a nonempty string of tightly packed little-endian float32 XYZ positions, 36 bytes per triangle and up to 4 MiB total. All coordinates must be finite. With packed string input, the constructor builds an immutable primitive acceleration structure synchronously outside any frame or pass. Triangle order determines the zero-based primitive ID.
 
 Declare `metal::raytracing::primitive_acceleration_structure scene [[buffer(0)]]` in the MSL kernel and supply the handle at that slot in either compute dispatch API. The scene belongs to the Metal context that created it. The 32 MiB buffer budget covers the structure, vertex staging, and build scratch together at peak. Only the structure stays charged after construction. A live frame keeps each bound structure alive until the host releases the frame.
 
@@ -222,6 +222,29 @@ Create the scene outside a frame with a dense Lua array of 1–4096 triangle mes
 Bind the scene to an MSL `instance_acceleration_structure` in either compute API. Use an `intersector<triangle_data, instancing>` with ray mask `0xff`. The hit’s zero-based `instance_id` identifies the entry in the original array. Its `primitive_id` identifies the triangle within that entry’s mesh.
 
 A live refit consumes one pass on the frame command buffer. The next dispatch sees the new pose, and discarding the frame also discards its refit. Each refit uses fresh instance descriptors and scratch storage within the shared 32 MiB buffer budget. Live frames retain that storage until release. Outside a frame, refitting waits for GPU completion.
+
+### GPU-deformed triangle meshes
+
+[FoldingBanner.lua](Examples/FoldingBanner.lua) lifts a cloth banner in a mirror. A compute kernel writes each vertex position. The lifted cloth reveals a terracotta tile and extends beyond the scene’s original bounds.
+
+```lua
+-- During setup. Each triangle occupies 36 bytes, three packed float32 XYZ positions.
+local positions = metal.makeComputeBuffer(restVertices)
+local mesh = metal.makeTriangleAccelerationStructure(positions)
+local scene = metal.makeInstanceAccelerationStructure({mesh}, transform)
+
+-- Between passes. This kernel writes one packed_float3 per thread.
+metal.compute(deform, #restVertices / 12, {[0]=positions, [1]=pose})
+metal.refitTriangles(mesh)
+metal.refitInstances(scene, transform)
+metal.compute2D(trace, width, height, {[0]=scene}, {[0]=image})
+```
+
+A mesh built from a same-context compute buffer retains that buffer’s storage for its lifetime. The entire buffer defines the triangle count and order. The deformation kernel must produce finite positions in the original packed layout. Metal consumes the GPU-written positions directly.
+
+Call `metal.refitTriangles(mesh)` after the last vertex write. Before tracing an instance scene that contains that mesh, call `metal.refitInstances(scene, transforms)` to refresh its bounds, even when the transforms are unchanged. Refit a shared mesh once, then refit each enclosing scene you intend to trace. A kernel tracing the primitive mesh directly needs only the triangle refit.
+
+Each refit consumes one live pass and retains its scratch allocation within the 32 MiB buffer budget until frame release. Deformation, refits and tracing follow command-buffer order. Discarding an unsubmitted frame preserves the previously submitted geometry.
 
 ## GPU-driven indirect drawing
 

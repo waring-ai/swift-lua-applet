@@ -199,6 +199,12 @@ public nonisolated enum AppletReference {
         Bind the scene to an instance_acceleration_structure in a compute kernel and trace with mask 0xff.
         The closest hit’s instance_id is the zero-based mesh array index and primitive_id is local to that mesh.
 
+        For GPU-deformed triangles, create a compute buffer of packed float32 XYZ triples during setup, then
+        pass it to `mesh = metal.makeTriangleAccelerationStructure(positions)`. The buffer fixes the triangle
+        count and order. After a kernel writes finite positions, call `metal.refitTriangles(mesh)` between passes.
+        Before tracing each enclosing instance scene, call `metal.refitInstances(scene, transforms)` even when
+        its transforms are unchanged. Each refit uses one pass and charges scratch to the shared buffer budget.
+
         For GPU-selected instance counts create `draw = metal.makeIndirectDraw(vertexStart, vertexCount, maxInstances)`.
         Between passes call `metal.updateIndirectDraw(draw, counts, byteOffset)` after the culling kernel.
         The GPU reads an aligned uint32 from the compute buffer (offset defaults to zero) and clamps it to maxInstances.

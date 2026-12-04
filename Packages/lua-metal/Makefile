@@ -1,6 +1,6 @@
 # A loadable Lua 5.4 module for macOS. Lua symbols resolve against the loading interpreter.
 SRC = Sources/LuaMetal
-SOURCES = $(SRC)/LuaMetal.m $(SRC)/LuaMetalCompute.m $(SRC)/LuaMetalIndirect.m $(SRC)/LuaMetalRaytracing.m $(SRC)/LuaMetalInstances.m
+SOURCES = $(SRC)/LuaMetal.m $(SRC)/LuaMetalCompute.m $(SRC)/LuaMetalIndirect.m $(SRC)/LuaMetalAcceleration.m $(SRC)/LuaMetalRaytracing.m $(SRC)/LuaMetalInstances.m
 OUTPUT ?= metal.so
 
 $(OUTPUT): $(SOURCES) $(SRC)/LuaMetalInternal.h $(SRC)/include/LuaMetal.h $(wildcard $(SRC)/LuaHeaders/*.h)

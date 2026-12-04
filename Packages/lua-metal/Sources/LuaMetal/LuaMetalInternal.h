@@ -8,7 +8,7 @@
 #define BUFFER "lua-metal.buffer"
 #define TRIANGLE_STRUCTURE "lua-metal.triangle-structure"
 #define INSTANCE_STRUCTURE "lua-metal.instance-structure"
-#define INSTANCE_WORK "lua-metal.instance-work"
+#define ACCELERATION_WORK "lua-metal.acceleration-work"
 #define INDIRECT_DRAW "lua-metal.indirect-draw"
 #define BUFFER_STORAGE "lua-metal.buffer-storage"
 #define TEXTURE "lua-metal.texture"
@@ -66,6 +66,13 @@ void pinFrameResources(lua_State *L, Context *context);
 void checkResourceOwner(lua_State *L, int handle, Context *context);
 void checkPipelineBudget(lua_State *L, Context *context);
 int supportsRaytracing(lua_State *L);
+extern NSString *const accelerationBudgetExceeded;
+typedef NSString *(^AccelerationUpdate)(MetalHandle *liveWork);
+int runAccelerationUpdate(lua_State *L, Context *context, int resultCount, AccelerationUpdate encode);
+NSString *encodeAccelerationStructure(Context *context, MetalHandle *target,
+                                      MTLAccelerationStructureDescriptor *descriptor,
+                                      id<MTLBuffer> staging, MetalHandle *liveWork);
+int refitTriangles(lua_State *L);
 size_t accelerationAllocationCost(NSUInteger length);
 int makeInstanceAccelerationStructure(lua_State *L);
 int refitInstances(lua_State *L);
