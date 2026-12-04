@@ -1,0 +1,68 @@
+import CoreGraphics
+import Metal
+import Testing
+@testable import Applets
+
+@MainActor
+struct LuaMetalTests {
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func rendersBoundColorAndRecoversFromAbortedPass() async throws {
+        let folder = try TemporaryFolder()
+        let url = try folder.write("""
+            local source = [=[
+            #include <metal_stdlib>
+            using namespace metal;
+            vertex float4 v(uint i [[vertex_id]]) {
+                constexpr float2 p[] = {float2(-1,-1), float2(3,-1), float2(-1,3)};
+                return float4(p[i], 0, 1);
+            }
+            fragment float4 f(float4 position [[position]], constant float4& color [[buffer(1)]]) {
+                return position.y < 2 ? color : float4(0, 0, 1, 1);
+            }
+            ]=]
+            local pipeline = metal.makeRenderPipelineState(source, "v", "f")
+            local escaped
+            assert(not pcall(metal.render, pipeline, 4, 4, function(e)
+                escaped = e
+                e:drawPrimitives("triangle", 0, 3)
+            end))
+            assert(not pcall(escaped.drawPrimitives, escaped, "triangle", 0, 3))
+
+            local red = metal.makeBuffer(string.pack("ffff", 1, 0, 0, 1))
+            local output = metal.render(pipeline, 4, 4, function(e)
+                e:setFragmentBytes(1, string.pack("ffff", 0, 1, 0, 1))
+                e:drawPrimitives("triangle", 0, 3)
+                e:setFragmentBuffer(1, red)
+                e:drawPrimitives("triangle", 0, 3)
+            end)
+            local top = string.rep(string.char(0, 0, 255, 255), 8)
+            local bottom = string.rep(string.char(255, 0, 0, 255), 8)
+            assert(output:readPixels() == top .. bottom)
+            function render() return ui.canvas{texture = output} end
+            """, to: "Applets/Main.lua")
+        let session = AppletSession(script: url, files: folder.url)
+        defer { session.stop() }
+        await session.reload()
+        #expect(session.problem == nil)
+        let image = try #require(session.tree?.canvasImage)
+        #expect(image.width == 4 && image.height == 4)
+        let context = try #require(CGContext(
+            data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 4, height: 4))
+        let pixel = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        #expect(pixel[48] < 15 && pixel[50] > 240)
+        #expect(pixel[0] > 240 && pixel[1] < 15 && pixel[2] < 15 && pixel[3] == 255)
+    }
+
+    @Test
+    func rejectsNonTextureCanvasInput() async throws {
+        let folder = try TemporaryFolder()
+        let url = try folder.write("function render() return ui.canvas{texture = 1} end", to: "Applets/Main.lua")
+        let session = AppletSession(script: url, files: folder.url)
+        defer { session.stop() }
+        await session.reload()
+        #expect(session.problem?.message.contains("Expected a Metal texture") == true)
+    }
+}

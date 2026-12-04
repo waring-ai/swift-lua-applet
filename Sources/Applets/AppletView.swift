@@ -203,7 +203,13 @@ struct AppletNodeView: View {
         case .text:
             text
         case .canvas:
-            AppletCanvasView(node: node)
+            Group {
+                if let image = node.canvasImage {
+                    Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fit)
+                } else {
+                    AppletCanvasView(node: node)
+                }
+            }
                 .frame(height: node.number("height") == nil ? 240 : nil)
         case .image:
             Image(systemName: label).font(.system(size: node.number("size") ?? 14)).foregroundStyle(theme.ink2)

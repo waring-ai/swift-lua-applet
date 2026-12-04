@@ -266,6 +266,9 @@ nonisolated enum AppletPrelude {
                 entry[event] = value
                 state.handlers[id] = entry
                 node.handlers[#node.handlers + 1] = event
+              elseif kind == "canvas" and key == "texture" then
+                state.textures[id] = value
+                node.props.texture = id
               elseif key == "options" then
                 if type(value) ~= "table" then error("options on '" .. id .. "' must be a list", 0) end
                 node.options = value
@@ -314,8 +317,9 @@ nonisolated enum AppletPrelude {
         function __applet_render()
           local render = rawget(_G, "render")
           if type(render) ~= "function" then error("the script must define a global function render()", 0) end
-          local state = { count = 0, points = 0, cells = 0, elements = {}, handlers = {} }
+          local state = { count = 0, points = 0, cells = 0, elements = {}, handlers = {}, textures = {} }
           local tree = normalize(render(), "0", state)
+          __applet_textures = state.textures
           handlers, elements = state.handlers, state.elements
           return tree
         end

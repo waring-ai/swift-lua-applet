@@ -53,3 +53,7 @@ swift test
 In an existing checkout, run `git submodule update --init --recursive` after pulling a changed Lua pin.
 The CLua target compiles an explicit subset of the upstream sources alongside its Swift bridge.
 Lua's license is included in LICENSE-Lua.txt.
+
+## Native Metal rendering
+
+Applets can create Metal pipelines and buffers, encode draws, and display completed textures with `ui.canvas{ texture = result }`. The [lua-metal package guide](Packages/lua-metal/README.md) includes a complete applet and instructions for loading the same module from stock Lua 5.4.

@@ -36,6 +36,11 @@ klua_State *klua_open(size_t memory_limit, klua_host_fn host);
 void klua_set_context(klua_State *S, void *context);
 void klua_close(klua_State *S);
 
+struct lua_State;
+typedef int (*klua_module_fn)(struct lua_State *);
+int klua_open_module(klua_State *S, const char *name, klua_module_fn open);
+struct lua_State *klua_native_state(klua_State *S);
+
 /*
 ** Arms the next klua_load or klua_call: at most this many VM instructions, and no later than the
 ** uptime deadline in nanoseconds (0 for none). Clears an earlier budget or deadline stop.

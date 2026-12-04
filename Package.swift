@@ -12,6 +12,7 @@ let package = Package(
     name: "swift-lua-applet",
     platforms: [.macOS(.v15)],
     products: [
+        .library(name: "LuaMetal", targets: ["LuaMetal"]),
         .library(name: "Applets", targets: ["Applets"]),
         .library(name: "LuaSandbox", targets: ["LuaSandbox"]),
     ],
@@ -53,8 +54,15 @@ let package = Package(
                 .define("LUA_USE_POSIX"),
             ]
         ),
+        // Remote consumers can resolve this package without a filesystem dependency.
+        .target(
+            name: "LuaMetal",
+            path: "Packages/lua-metal/Sources/LuaMetal",
+            cSettings: [.headerSearchPath("LuaHeaders")],
+            linkerSettings: [.linkedFramework("Metal"), .linkedFramework("Foundation")]
+        ),
         .target(name: "LuaSandbox", dependencies: ["CLua"]),
-        .target(name: "Applets", dependencies: ["LuaSandbox"], swiftSettings: appSettings),
+        .target(name: "Applets", dependencies: ["LuaSandbox", "LuaMetal"], swiftSettings: appSettings),
         .testTarget(name: "LuaSandboxTests", dependencies: ["LuaSandbox"]),
         .testTarget(name: "AppletsTests", dependencies: ["Applets"], swiftSettings: appSettings),
     ]

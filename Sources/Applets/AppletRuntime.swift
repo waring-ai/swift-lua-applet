@@ -1,4 +1,6 @@
+import CoreImage
 import Foundation
+import LuaMetal
 import LuaSandbox
 
 /// What one round trip into an applet's script produced.
@@ -167,6 +169,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         given = [:]
         do {
             let state = try LuaState(limits: limits)
+            try state.installModule("metal", open: luaopen_metal)
             register(on: state)
             try state.run(AppletPrelude.source, name: "applets")
             setRunning(state)
@@ -235,7 +238,21 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         rendering = true
         defer { rendering = false }
         do {
-            let tree = try Self.node(from: try lua.call("__applet_render").first ?? .nil)
+            var snapshots: [ObjectIdentifier: CGImage] = [:]
+            let tree = try Self.node(from: try lua.call("__applet_render").first ?? .nil) { name in
+                guard let texture = lua.withNativeField(in: "__applet_textures", key: name, lm_texture) ?? nil else {
+                    throw LuaError(kind: .host, message: "Expected a Metal texture for canvas '\(name)'.")
+                }
+                let identity = ObjectIdentifier(texture)
+                if let image = snapshots[identity] { return image }
+                // Metal addresses row zero at the top. Core Image starts at the bottom.
+                guard let input = CIImage(mtlTexture: texture, options: nil)?.oriented(.downMirrored),
+                      let image = Self.imageContext.createCGImage(input, from: input.extent) else {
+                    throw LuaError(kind: .host, message: "Could not display the Metal texture for canvas '\(name)'.")
+                }
+                snapshots[identity] = image
+                return image
+            }
             var initial: [String: AppletValue] = [:]
             var kinds: [String: AppletNode.Kind] = [:]
             var given: [String: AppletValue] = [:]
@@ -524,7 +541,9 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
 
     /// The tree the prelude handed back, as the view's model. Unknown settings are kept: the
     /// view ignores what it does not understand.
-    static func node(from value: LuaValue) throws -> AppletNode {
+    private static let imageContext = CIContext()
+
+    static func node(from value: LuaValue, resolveTexture: (String) throws -> CGImage) throws -> AppletNode {
         guard let table = value.tableValue,
               let id = table.fields["id"]?.stringValue,
               let kind = table.fields["kind"]?.stringValue.flatMap(AppletNode.Kind.init(rawValue:)) else {
@@ -542,7 +561,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             }
             return AppletValue(lua: entry).map { AppletNode.Option(value: $0, label: $0.text) }
         }
-        node.children = try (table.fields["children"]?.tableValue?.array ?? []).map(node(from:))
+        node.children = try (table.fields["children"]?.tableValue?.array ?? []).map { try Self.node(from: $0, resolveTexture: resolveTexture) }
         if kind.isMark {
             let names = table.fields["names"]?.tableValue?.array
             let ys = table.fields["ys"]?.tableValue?.array ?? []
@@ -558,6 +577,13 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             try AppletChart.resolve(&node)
         }
         if kind == .canvas {
+            if let texture = node.string("texture") {
+                guard node.props["shader"] == nil, node.children.isEmpty else {
+                    throw LuaError(kind: .host, message: "A texture canvas takes one texture and no children.")
+                }
+                node.canvasImage = try resolveTexture(texture)
+                return node
+            }
             guard let source = node.string("shader"), !source.isEmpty, source.utf8.count <= 65536 else {
                 throw LuaError(kind: .host, message: "ui.canvas '\(id)' needs shader = Metal source (1–65536 bytes)")
             }

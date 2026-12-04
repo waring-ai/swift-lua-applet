@@ -336,3 +336,12 @@ int klua_getglobal(klua_State *S, const char *name) {
     lua_remove(S->L, -2);
     return type;
 }
+
+struct lua_State *klua_native_state(klua_State *S) { return S->L; }
+
+int klua_open_module(klua_State *S, const char *name, klua_module_fn open) {
+    lua_pushcfunction(S->L, open);
+    int status = lua_pcall(S->L, 0, 1, 0);
+    if (status == LUA_OK) klua_setglobal(S, name);
+    return status;
+}

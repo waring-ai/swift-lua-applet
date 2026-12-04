@@ -54,6 +54,30 @@ public final class LuaState: @unchecked Sendable {
         setField(name, in: index)
     }
 
+    /// Installs a trusted Lua 5.4 C module on this state's owning thread.
+    public func installModule(_ name: String, open: @convention(c) (OpaquePointer?) -> Int32) throws {
+        let base = klua_gettop(state)
+        defer { klua_settop(state, base) }
+        let status = klua_open_module(state, name, open)
+        guard status == KLUA_OK else { throw failure(status) }
+    }
+
+    /// Reads a field of a global table with a native module's non-raising accessor. The stack slot is borrowed
+    /// for the duration of the closure. Call on the interpreter thread.
+    public func withNativeField<T>(
+        in table: String,
+        key: String,
+        _ read: (OpaquePointer, Int32) -> T
+    ) -> T? {
+        guard !table.utf8.contains(0), klua_checkstack(state, 4) != 0 else { return nil }
+        let base = klua_gettop(state)
+        defer { klua_settop(state, base) }
+        guard klua_getglobal(state, table) == KLUA_TTABLE else { return nil }
+        var key = key
+        _ = key.withUTF8 { klua_rawgetfield(state, base + 1, $0.baseAddress, $0.count) }
+        return read(klua_native_state(state), base + 2)
+    }
+
     // MARK: - Running scripts
 
     /// Compiles and runs a chunk. `name` prefixes its error messages, as in `applet:12: …`.

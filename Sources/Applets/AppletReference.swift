@@ -65,7 +65,7 @@ public nonisolated enum AppletReference {
         | `spacer` | | `min` |
         | `divider` | | |
         | `text` | the text | `font` (`title`, `headline`, `body`, `caption`), `size`, `weight` (`regular`, `medium`, `semibold`, `bold`), `mono`, `selectable`, `lines` |
-        | `canvas` | | `shader`, `vertices`, `value`, `animated`, `height` (see Metal canvas) |
+        | `canvas` | | `texture` or `shader`, `vertices`, `value`, `animated`, `height` (see Native Metal module and Metal canvas) |
         | `image` | SF Symbol name | `size` |
         | `progress` | | `value` 0 to 1; omit for a spinner |
         | `badge` | the text | |
@@ -160,6 +160,19 @@ public nonisolated enum AppletReference {
         - `value` on an input is its starting value: after that the control keeps what the person typed. When a later
           render passes a different `value` than the render before, the control takes the new one, so a control
           bound to a database column follows the data.
+
+        ## Native Metal module
+
+        Applets have a Lua 5.4 `metal` global. Create a pipeline with
+        `metal.makeRenderPipelineState(mslSource, vertexName, fragmentName)`. Render a BGRA8 texture with
+        `local texture = metal.render(pipeline, width, height, function(encoder) ... end)` and return
+        `ui.canvas{ texture = texture, height = 240 }`. Pipelines, buffers, and completed textures can be
+        kept in Lua locals between renders. The encoder is valid inside its callback.
+        Use `encoder:setFragmentBytes(slot, string.pack("ffff", r, g, b, a))` or `setVertexBytes` for
+        inline shader data. Use `metal.makeBuffer(packedBytes)` with `setVertexBuffer(slot, buffer)`
+        or `setFragmentBuffer(slot, buffer)` for reusable data. Issue one or more
+        `encoder:drawPrimitives("triangle", 0, 3)` calls. Other primitive types are point, line,
+        lineStrip and triangleStrip. Texture canvases show the completed pass on applet redraws.
 
         ## Metal canvas
 

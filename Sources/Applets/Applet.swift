@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// The value of one control, as both the view and the script see it.
@@ -97,6 +98,7 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
     /// A picker's choices.
     var options: [Option] = []
     var children: [AppletNode] = []
+    var canvasImage: CGImage?
     /// What a chart mark plots, already in its chart's axis types.
     var points: [AppletChartPoint] = []
     /// A chart's own series colours, in order, when the script chose them.
