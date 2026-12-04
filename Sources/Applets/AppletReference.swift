@@ -239,6 +239,14 @@ public nonisolated enum AppletReference {
         fourth argument to clear first. A subsequent pass can sample the target as an ordinary texture.
         Within each pass, bind distinct textures for the source and destination.
 
+        For a deferred geometry pass, declare `colorFormats = {"bgra8Unorm", "rgba16Float"}` in the
+        pipeline options and return fragment outputs annotated with `[[color(0)]]` and `[[color(1)]]`.
+        Create both textures with `metal.makeRenderTexture(width, height, format)`, then call
+        `metal.renderInto(pipeline, {albedo, normalDepth}, encode, "clear")`. Supply distinct textures of
+        matching dimensions in the declared order. Both share the depth test and can be sampled in a
+        later lighting pass. RGBA16Float uses eight packed bytes per texel for readback and region uploads.
+        The final presentation pipeline uses one BGRA8 output.
+
         ## Live Metal canvas
 
         Return `ui.canvas{ id = "scene", height = 240, on_frame = function(frame) ... end }` for a

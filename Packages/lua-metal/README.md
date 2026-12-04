@@ -27,7 +27,7 @@ function render()
 end
 ```
 
-Outside a live frame, `metal.render(pipeline, width, height, encode)` clears a new BGRA8Unorm texture, calls the Lua function with a live Metal render command encoder, then submits the command buffer and waits for completion. An encoding error discards the pass. The encoder expires when the callback returns. The resulting texture can be displayed by an applet or retrieved by an embedding host using `lm_texture`. On this BGRA target, `texture:readPixels()` returns tightly packed BGRA bytes in Metal row order. Reuse textures and pipelines across UI redraws.
+Outside a live frame, `metal.render(pipeline, width, height, encode)` clears a new texture in the pipeline’s declared color format (BGRA8Unorm by default), calls the Lua function with a live Metal render command encoder, then submits the command buffer and waits for completion. An encoding error discards the pass. The encoder expires when the callback returns. The resulting texture can be displayed by an applet or retrieved by an embedding host using `lm_texture`. On this BGRA target, `texture:readPixels()` returns tightly packed BGRA bytes in Metal row order. Reuse textures and pipelines across UI redraws.
 
 ## Viewport and scissor
 
@@ -59,6 +59,25 @@ Use separate input and output textures within a pass. A later pass may sample a 
 
 For example, `atlas:writeRegion(8, 4, 2, 1, string.char(0, 0, 255, 255, 255, 0, 0, 255))` paints a red pixel and a blue pixel side by side. Call it between render passes. Outside a live frame the copy completes before the call returns. Inside a live frame, earlier draws see the original pixels and later draws see the update. Discarding the frame also discards its uploads. Upload staging counts toward the buffer budget, with rows aligned to 256 bytes and the allocation rounded up to 4 KiB.
 
+## Multiple render targets and deferred lighting
+
+[DeferredLighting.lua](Examples/DeferredLighting.lua) renders 37 hexagonal columns and their plinth in one instanced camera draw. Its fragment shader writes base color and a world-space normal with camera-space depth. A full-screen pass reconstructs world positions and applies two moving point lights and a shadowed directional light. The fixed camera lets the applet reuse both geometry textures and the shadow map on every frame.
+
+```lua
+local geometry = metal.makeRenderPipelineState(source, "camera", "record", {
+    colorFormats = {"bgra8Unorm", "rgba16Float"}, depth = "less"
+})
+local albedo = metal.makeRenderTexture(width, height, "bgra8Unorm")
+local normalDepth = metal.makeRenderTexture(width, height, "rgba16Float")
+metal.renderInto(geometry, {albedo, normalDepth}, drawGeometry, "clear")
+```
+
+Declare one or two formats in `colorFormats`. The first Lua entry corresponds to MSL `[[color(0)]]`, the second to `[[color(1)]]`. Each uses the pipeline's blend mode. Supply distinct, equally sized textures in that order. Both share the pass's depth test, viewport, scissor and load action. Pipeline switches require the same ordered formats and depth attachment. Both targets become sampleable when the pass ends.
+
+Use `"clear"` on the first pass into a fresh render texture. The default `"load"` preserves both colors on later passes. `renderInto` returns the supplied texture or list. A two-target pass uses one live-frame pass slot. `render` allocates one target and `present` requires one BGRA8 output.
+
+RGBA16Float readback and region uploads use eight bytes per texel, four little-endian IEEE binary16 values in R, G, B, A order. The texture budget accounts for that larger row size. BGRA8 uses four bytes per texel. Run `lua Tests/DeferredLighting.lua` after building the module to check depth ordering, both packed outputs and the lighting change.
+
 ## Indexed meshes and depth
 
 [IndexedCubes.lua](Examples/IndexedCubes.lua) draws two intersecting cubes from one vertex buffer and one index buffer. One fragment shader samples a coral checkerboard and another draws teal stripes. The applet reverses their submission order every second. Both draws share depth, so the same faces stay visible.
@@ -77,7 +96,7 @@ encoder:setVertexBuffer(0, vertices)
 encoder:drawIndexedPrimitives("triangle", 36, "uint16", indices)
 ```
 
-The fourth pipeline argument accepts an options table with optional `blend`, `depth`, `vertexLayout`, and `instanceLayout` fields. The original blend-string form still works. The vertex layout describes one interleaved per-vertex stream bound at `slot` (default 0). List 1–8 attributes in shader attribute order. Formats are `float`, `float2`, `float3`, and `float4`. Attribute offsets and stride are in bytes and must be multiples of four. Each attribute must fit inside the stride (4–2048 bytes). Supply complete vertex records. Uniforms can use other vertex buffer slots.
+The fourth pipeline argument accepts an options table with optional `blend`, `depth`, `colorFormats`, `vertexLayout`, and `instanceLayout` fields. The original blend-string form still works. The vertex layout describes one interleaved per-vertex stream bound at `slot` (default 0). List 1–8 attributes in shader attribute order. Formats are `float`, `float2`, `float3`, and `float4`. Attribute offsets and stride are in bytes and must be multiples of four. Each attribute must fit inside the stride (4–2048 bytes). Supply complete vertex records. Uniforms can use other vertex buffer slots.
 
 Index buffers are ordinary `metal.makeBuffer` objects. Pack zero-based indices with `string.pack("<I2", index)` or `string.pack("<I4", index)`. Each indexed draw takes 1–65535 indices. The optional byte offset must align to the index size. The module checks the selected index range and, for declared vertex layouts, checks that every referenced vertex fits the bound stream. Indexed and non-indexed draws share a pass budget.
 
