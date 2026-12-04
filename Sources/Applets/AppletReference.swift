@@ -170,7 +170,9 @@ public nonisolated enum AppletReference {
         kept in Lua locals between renders. The encoder is valid inside its callback.
         Use `encoder:setFragmentBytes(slot, string.pack("ffff", r, g, b, a))` or `setVertexBytes` for
         inline shader data. Use `metal.makeBuffer(packedBytes)` with `setVertexBuffer(slot, buffer)`
-        or `setFragmentBuffer(slot, buffer)` for reusable data. Issue one or more
+        or `setFragmentBuffer(slot, buffer)` for reusable data. Call `buffer:write(byteOffset, packedBytes)`
+        to replace bytes in that fixed-size buffer. Bind it again after writing to use the new bytes.
+        An indexed draw reads the index buffer version current at that call. Issue one or more
         `encoder:drawPrimitives("triangle", 0, 3)` calls. Other primitive types are point, line,
         lineStrip and triangleStrip. Texture canvases show the completed pass on applet redraws.
 

@@ -1,3 +1,4 @@
+import LuaMetal
 import LuaSandbox
 import MetalKit
 import os
@@ -63,6 +64,93 @@ struct LiveCanvasTests {
 
     private func firstPixel(_ texture: MTLTexture) throws -> [UInt8] {
         try pixels(texture, width: 1, height: 1)
+    }
+
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func partialWriteChangesOnlyOneCubeWhileAnEarlierFrameIsInFlight() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let example = try String(
+            contentsOf: root.appending(path: "Packages/lua-metal/Examples/InstancedCubes.lua"),
+            encoding: .utf8
+        )
+        let lua = try LuaState()
+        try lua.installModule("metal", open: luaopen_metal)
+        try lua.run(example + "\n" + """
+            local frame = {width = 200, height = 200, elapsed = 0}
+            function original() drawGrid(frame, false) end
+            function updated() drawGrid(frame, true) end
+            function reference(accent)
+                metal.present(pipeline, function(e)
+                    bindScene(e, frame)
+                    for i, record in ipairs(records) do
+                        if accent and i == 46 then
+                            record = record:sub(1, 8) .. string.pack("<fff", 1, 0.9, 0.15)
+                        end
+                        e:setVertexBytes(1, record)
+                        e:drawIndexedPrimitives("triangle", 36, "uint16", elements)
+                    end
+                end)
+            end
+            """, name: "mutable grid")
+
+        let before = try target(width: 200, height: 200)
+        let after = try target(width: 200, height: 200)
+        let expected = try target(width: 200, height: 200)
+        let gate = try #require(before.device.makeSharedEvent())
+        try lua.withNativeState { state in
+            var submitted: [MTLCommandBuffer] = []
+            defer {
+                gate.signaledValue = 1
+                for command in submitted {
+                    command.waitUntilCompleted()
+                    lm_release_frame(state, command)
+                }
+            }
+
+            func submit(
+                _ name: String,
+                to texture: MTLTexture,
+                arguments: [LuaValue] = [],
+                gated: Bool = false
+            ) throws -> MTLCommandBuffer {
+                let command = try #require(lm_begin_frame(state, texture))
+                if gated { command.encodeWaitForEvent(gate, value: 1) }
+                do {
+                    try lua.call(name, arguments)
+                } catch {
+                    _ = lm_end_frame(state)
+                    lm_release_frame(state, command)
+                    throw error
+                }
+                let complete = lm_end_frame(state)
+                if !complete { lm_release_frame(state, command) }
+                try #require(complete)
+                command.commit()
+                submitted.append(command)
+                return command
+            }
+
+            @MainActor func referencePixels(accent: Bool) throws -> [UInt8] {
+                let command = try submit("reference", to: expected, arguments: [.bool(accent)])
+                command.waitUntilCompleted()
+                try #require(command.status == .completed)
+                return try pixels(expected, width: 200, height: 200)
+            }
+
+            let original = try referencePixels(accent: false)
+            let recolored = try referencePixels(accent: true)
+            let first = try submit("original", to: before, gated: true)
+            let second = try submit("updated", to: after)
+            try #require(first.status != .completed)
+            gate.signaledValue = 1
+            second.waitUntilCompleted()
+            try #require(first.status == .completed && second.status == .completed)
+            #expect(try pixels(before, width: 200, height: 200).elementsEqual(original))
+            #expect(try pixels(after, width: 200, height: 200).elementsEqual(recolored))
+            let center = 4 * (90 * 200 + 110)
+            #expect(original[center..<center + 3] != recolored[center..<center + 3])
+        }
     }
 
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))

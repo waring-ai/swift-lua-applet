@@ -1,10 +1,81 @@
 import CoreGraphics
+import LuaMetal
+import LuaSandbox
 import Metal
 import Testing
 @testable import Applets
 
 @MainActor
 struct LuaMetalTests {
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func writesPreserveExistingBindingsAndRespectTheBufferBudget() throws {
+        let lua = try LuaState()
+        try lua.installModule("metal", open: luaopen_metal)
+        try lua.run("""
+            local source = [=[
+            #include <metal_stdlib>
+            using namespace metal;
+            struct V { float2 p [[attribute(0)]]; };
+            vertex float4 v(V in [[stage_in]]) { return float4(in.p, 0, 1); }
+            fragment float4 f(constant uchar4& rgba [[buffer(0)]]) { return float4(rgba) / 255; }
+            ]=]
+            local pipeline = metal.makeRenderPipelineState(source, "v", "f", {
+                vertexLayout = {stride = 8, attributes = {{format = "float2"}}}
+            })
+            local mesh = string.pack("<ffffff", -1, -1, 3, -1, -1, 3)
+            local indices = metal.makeBuffer(string.pack("<I2I2I2", 0, 1, 2))
+            local color = metal.makeBuffer(string.char(255, 0, 0, 255))
+            local function rejects(message, fn)
+                local ok, err = pcall(fn)
+                assert(not ok and tostring(err):find(message, 1, true), tostring(err))
+            end
+            local function bind(e)
+                e:setVertexBytes(0, mesh)
+                e:setFragmentBuffer(0, color)
+            end
+            local function draw(e) e:drawIndexedPrimitives("triangle", 3, "uint16", indices) end
+            local function pixel(fn) return metal.render(pipeline, 1, 1, fn):readPixels() end
+
+            color:write(4, "")
+            rejects("bounds", function() color:write(5, "") end)
+            rejects("bounds", function() color:write(-1, "x") end)
+            rejects("bounds", function() color:write(math.maxinteger, "x") end)
+            rejects("bounds", function() color:write(3, "xy") end)
+            rejects("string", function() color:write(0, 123) end)
+            local first = pixel(function(e)
+                bind(e)
+                color:write(1, string.char(200, 80))
+                draw(e)
+                indices:write(4, string.pack("<I2", 8))
+                rejects("vertex index", function() draw(e) end)
+            end)
+            assert(first == string.char(0, 0, 255, 255))
+            indices:write(4, string.pack("<I2", 2))
+            assert(pixel(function(e) bind(e) draw(e) end) == string.char(80, 200, 255, 255))
+
+            -- Two small buffers occupy one 4 KiB page each. Fill the rest of the 32 MiB budget.
+            local kept = {}
+            local chunk = string.rep("x", 4 << 20)
+            for i = 1, 7 do kept[i] = metal.makeBuffer(chunk) end
+            kept[8] = metal.makeBuffer(chunk:sub(1, #chunk - 8192))
+            local function atCapacity(e)
+                bind(e)
+                bind(e)
+                color:write(4, "")
+                rejects("buffer limit", function() color:write(1, "y") end)
+                draw(e)
+            end
+            assert(pixel(atCapacity) == string.char(80, 200, 255, 255))
+            color:write(1, string.char(123))
+            rejects("aborted", function()
+                pixel(function(e) atCapacity(e) error("aborted") end)
+            end)
+            color:write(2, string.char(14))
+            assert(pixel(function(e) bind(e) draw(e) end) == string.char(14, 123, 255, 255))
+            assert(#kept == 8)
+            """, name: "mutable buffer bounds")
+    }
+
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
     func rendersBoundColorAndRecoversFromAbortedPass() async throws {
         let folder = try TemporaryFolder()

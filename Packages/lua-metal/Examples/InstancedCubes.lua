@@ -60,12 +60,26 @@ local function bindScene(encoder, frame)
     encoder:setVertexBuffer(0, mesh)
 end
 
+-- Only the 12 color bytes in the selected cube's 20-byte record change.
+local accentRow, accentColumn = 4, 5
+local colorOffset = (accentRow * 10 + accentColumn) * 20 + 8
+local originalColor = instanceRecord(accentRow, accentColumn):sub(9)
+local accented = false
+
+local function drawGrid(frame, accent)
+    if accent ~= accented then
+        instances:write(colorOffset, accent and string.pack("<fff", 1, 0.9, 0.15) or originalColor)
+        accented = accent
+    end
+    metal.present(pipeline, function(encoder)
+        bindScene(encoder, frame)
+        encoder:setVertexBuffer(1, instances)
+        encoder:drawIndexedPrimitives("triangle", 36, "uint16", elements, 0, 100)
+    end)
+end
+
 function render()
     return ui.canvas{ id = "grid", height = 300, on_frame = function(frame)
-        metal.present(pipeline, function(encoder)
-            bindScene(encoder, frame)
-            encoder:setVertexBuffer(1, instances)
-            encoder:drawIndexedPrimitives("triangle", 36, "uint16", elements, 0, 100)
-        end)
+        drawGrid(frame, math.floor(frame.elapsed) % 2 == 1)
     end }
 end
