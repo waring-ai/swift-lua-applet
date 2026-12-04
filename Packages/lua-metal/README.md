@@ -42,6 +42,30 @@ Outside a live frame, `metal.render(pipeline, width, height, encode)` clears a n
 
 Use separate input and output textures within a pass. A later pass may sample a completed destination. Outside a live frame, each render call waits for completion. Intermediate textures stay on the GPU.
 
+## Indexed meshes and depth
+
+[IndexedCubes.lua](Examples/IndexedCubes.lua) draws two intersecting textured cubes from one vertex buffer and one index buffer. The applet reverses their submission order every second. Depth testing keeps the same faces visible.
+
+```lua
+local pipeline = metal.makeRenderPipelineState(shader, "project", "surface", {
+    depth = "less",
+    vertexLayout = {slot = 0, stride = 32, attributes = {
+        {format = "float3", offset = 0},  -- [[attribute(0)]] position
+        {format = "float2", offset = 12}, -- [[attribute(1)]] UV
+        {format = "float3", offset = 20}  -- [[attribute(2)]] normal
+    }}
+})
+-- Inside the render callback, after binding any shader uniforms and textures:
+encoder:setVertexBuffer(0, vertices)
+encoder:drawIndexedPrimitives("triangle", 36, "uint16", indices)
+```
+
+The fourth pipeline argument accepts an options table with optional `blend`, `depth`, and `vertexLayout` fields. The original blend-string form still works. A layout describes one interleaved per-vertex stream bound at `slot` (default 0). List 1–8 attributes in shader attribute order. Formats are `float`, `float2`, `float3`, and `float4`. Attribute offsets and stride are in bytes and must be multiples of four. Each attribute must fit inside the stride (4–2048 bytes). Supply complete vertex records. Uniforms can use other vertex buffer slots.
+
+Index buffers are ordinary immutable `metal.makeBuffer` objects. Pack zero-based indices with `string.pack("<I2", index)` or `string.pack("<I4", index)`. Each indexed draw takes 1–65535 indices. The optional byte offset must align to the index size. The module checks the selected index range and, for declared vertex layouts, checks that every referenced vertex fits the bound stream. Indexed and non-indexed draws share a pass budget.
+
+Depth defaults to `"none"`. With `"less"` or `"lessEqual"`, passing fragments write depth to a private Depth32Float attachment sized to the color target. Each pass clears depth to 1.0, including `renderInto(..., "load")`, which loads color. Submit objects that should occlude each other in the same pass. Depth storage counts toward the texture budget for both live and offscreen rendering.
+
 ## Live applet frames
 
 ```lua
@@ -70,7 +94,8 @@ Each frame allows 16 passes including presentation. Lua-created textures have th
 | `setVertexTexture`, `setFragmentTexture` | Slot and a texture for a read-only MSL `texture2d<float>` or `texture2d<half>` |
 | `setVertexSamplerState`, `setFragmentSamplerState` | Slot and a sampler from `metal.makeSamplerState` |
 | `drawPrimitives` | Primitive name, zero-based vertex start, vertex count |
+| `drawIndexedPrimitives` | Primitive name, index count, `"uint16"` or `"uint32"`, index buffer, optional byte offset (default 0) |
 
-Primitives are `point`, `line`, `lineStrip`, `triangle`, and `triangleStrip`. Each stage has independent buffer, texture, and sampler slots 0–7. Shader buffer inputs are fixed-size, read-only, and at most 4096 bytes each. A draw checks the bound data against Metal pipeline reflection.
+Primitives are `point`, `line`, `lineStrip`, `triangle`, and `triangleStrip`. Each stage has independent buffer, texture, and sampler slots 0–7. Explicit MSL buffer arguments are fixed-size, read-only, and at most 4096 bytes each. A vertex layout can fetch attributes from a larger buffer. A draw checks the bound data against Metal pipeline reflection.
 
-Each state allows 32 live pipelines, 32 live samplers, and separate 32 MiB budgets for buffers and textures. One buffer accepts up to 4 MiB. Each Lua-created target is at most 2048 × 2048. A pass allows 4096 encoder commands, 256 draws, 262144 total vertices, and 1 MiB of inline uploads. Source is limited to 65536 bytes. This version covers color rendering. Compute, depth attachments, and indexed drawing remain outside the API.
+Each state allows 32 live pipelines, 32 live samplers, and separate 32 MiB budgets for buffers and textures. One buffer accepts up to 4 MiB. Each Lua-created target is at most 2048 × 2048. A pass allows 4096 encoder commands, 256 draws, 262144 total vertices, and 1 MiB of inline uploads. Source is limited to 65536 bytes.

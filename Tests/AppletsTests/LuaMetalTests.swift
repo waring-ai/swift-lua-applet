@@ -125,6 +125,91 @@ struct LuaMetalTests {
         #expect(pixel[bottomLeft] > 240 && pixel[bottomLeft + 1] < 15 && pixel[bottomLeft + 2] < 15)
     }
 
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func validatesIndexedMeshRangesAndClearsDepthForEachPass() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let example = try String(
+            contentsOf: root.appending(path: "Packages/lua-metal/Examples/IndexedCubes.lua"),
+            encoding: .utf8
+        )
+        let checks = """
+            local function rejects(expected, fn)
+                local ok, err = pcall(fn)
+                assert(not ok and tostring(err):find(expected, 1, true), tostring(err))
+            end
+            local function renderCubes(p, reverse)
+                return metal.render(p, 64, 64, function(e) drawCubes(e, 64, 64, reverse) end):readPixels()
+            end
+            local flat = metal.makeRenderPipelineState(source, "project", "surface", {vertexLayout = layout})
+            assert(renderCubes(flat, true) ~= renderCubes(flat, false))
+            assert(renderCubes(pipeline, true) == renderCubes(pipeline, false))
+            rejects("stride", function()
+                metal.makeRenderPipelineState(source, "project", "surface", {vertexLayout = {stride = -4}})
+            end)
+            rejects("attribute", function()
+                metal.makeRenderPipelineState(source, "project", "surface", {
+                    vertexLayout = { stride = 4, attributes = {{format = "float3"}} }
+                })
+            end)
+
+            local shader = [=[
+            #include <metal_stdlib>
+            using namespace metal;
+            struct V { float2 p [[attribute(0)]]; };
+            vertex float4 v(V in [[stage_in]]) { return float4(in.p, 0.5, 1); }
+            fragment float4 f(constant float4& tint [[buffer(0)]]) { return tint; }
+            ]=]
+            local pass = metal.makeRenderPipelineState(shader, "v", "f", {
+                depth = "less", vertexLayout = {slot = 2, stride = 8, attributes = {{format = "float2"}}}
+            })
+            local points = metal.makeBuffer(string.pack("ffffff", -1, -1, 3, -1, -1, 3))
+            local wide = metal.makeBuffer(string.pack("<I4I4I4I4I4", 77, 2, 0, 1, 99))
+            local short = metal.makeBuffer(string.pack("<I2I2I2I2", 99, 2, 0, 1))
+            local function paint(e, tint)
+                e:setFragmentBytes(0, tint)
+                e:setVertexBuffer(2, points)
+            end
+            local image = metal.render(pass, 4, 4, function(e)
+                paint(e, coral)
+                e:drawIndexedPrimitives("triangle", 3, "uint32", wide, 4)
+                e:setFragmentBytes(0, teal)
+                e:drawIndexedPrimitives("triangle", 3, "uint16", short, 2)
+            end)
+            local first = image:readPixels()
+            assert(first:byte(3) > first:byte(1))
+            metal.renderInto(pass, image, function(e)
+                paint(e, teal)
+                e:drawIndexedPrimitives("triangle", 3, "uint16", short, 2)
+            end, "load")
+            local second = image:readPixels()
+            assert(second:byte(1) > second:byte(3))
+            local function check(expected, attempt)
+                rejects(expected, function()
+                    metal.renderInto(pass, image, function(e)
+                        paint(e, coral)
+                        attempt(e)
+                    end)
+                end)
+                assert(image:readPixels() == second)
+            end
+            check("alignment", function(e) e:drawIndexedPrimitives("triangle", 3, "uint32", wide, 2) end)
+            check("range", function(e) e:drawIndexedPrimitives("triangle", 3, "uint32", wide, 16) end)
+            check("range", function(e) e:drawIndexedPrimitives("triangle", 3, "uint32", wide, -4) end)
+            check("index count", function(e) e:drawIndexedPrimitives("triangle", 0, "uint32", wide) end)
+            check("vertex index", function(e) e:drawIndexedPrimitives("triangle", 3, "uint32", wide) end)
+            check("vertex index", function(e) e:drawPrimitives("triangle", 1, 3) end)
+            function render() return ui.canvas{texture = image} end
+            """
+        let folder = try TemporaryFolder()
+        let url = try folder.write(example + "\n" + checks, to: "Applets/Main.lua")
+        let session = AppletSession(script: url, files: folder.url)
+        defer { session.stop() }
+        await session.reload()
+        #expect(session.problem == nil)
+        #expect(session.tree?.canvasImage?.width == 4)
+    }
+
     @Test
     func rejectsNonTextureCanvasInput() async throws {
         let folder = try TemporaryFolder()

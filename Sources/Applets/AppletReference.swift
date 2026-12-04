@@ -174,6 +174,16 @@ public nonisolated enum AppletReference {
         `encoder:drawPrimitives("triangle", 0, 3)` calls. Other primitive types are point, line,
         lineStrip and triangleStrip. Texture canvases show the completed pass on applet redraws.
 
+        For indexed meshes, pass a table as the fourth pipeline argument. For example,
+        `{depth = "less", vertexLayout = {slot = 0, stride = 12, attributes = {{format = "float3", offset = 0}}}}`
+        reads a packed position per vertex for MSL `[[attribute(0)]]`. List attributes in shader order.
+        Formats are float, float2, float3, and float4. Bind the mesh with `encoder:setVertexBuffer(0, vertices)`.
+        Pack zero-based indices into a separate buffer and call
+        `encoder:drawIndexedPrimitives("triangle", indexCount, "uint16", indices, byteOffset)`.
+        Use uint16 or uint32 indices. The optional offset defaults to zero and must align to the index size.
+        Depth modes "less" and "lessEqual" enable depth writes. Each pass starts with depth 1.0.
+        Draw objects that occlude one another in a single pass. Depth defaults to "none".
+
         Upload a tightly packed, top-row-first BGRA8 image with `metal.makeTexture(width, height, bytes)`.
         Bind it with `encoder:setFragmentTexture(slot, texture)` and bind a sampler with
         `encoder:setFragmentSamplerState(slot, metal.makeSamplerState("linear", "clampToEdge"))`.

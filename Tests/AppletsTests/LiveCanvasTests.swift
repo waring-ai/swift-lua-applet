@@ -14,12 +14,13 @@ struct LiveCanvasTests {
     }
 
     private func loadExample(
+        name: String = "TwoPass",
         extra: String = "",
         configure: @escaping AppletConfiguration = { _ in }
     ) async throws -> AppletSession {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-        let example = root.appending(path: "Packages/lua-metal/Examples/TwoPass.lua")
+        let example = root.appending(path: "Packages/lua-metal/Examples/\(name).lua")
         let code = try String(contentsOf: example, encoding: .utf8)
         let script = try folder.write(code + "\n" + extra, to: "Applets/Main.lua")
         let session = AppletSession(script: script, files: folder.url, configure: configure)
@@ -38,22 +39,63 @@ struct LiveCanvasTests {
         return try #require(device.makeTexture(descriptor: descriptor))
     }
 
-    private func firstPixel(_ texture: MTLTexture) throws -> [UInt8] {
+    private func pixels(_ texture: MTLTexture, width: Int, height: Int) throws -> [UInt8] {
         // Use a GPU copy into shared storage, including on discrete devices.
         let queue = try #require(texture.device.makeCommandQueue())
         let command = try #require(queue.makeCommandBuffer())
-        let buffer = try #require(texture.device.makeBuffer(length: 256, options: .storageModeShared))
+        let rowBytes = (width * 4 + 255) & ~255
+        let buffer = try #require(texture.device.makeBuffer(length: rowBytes * height, options: .storageModeShared))
         let copy = try #require(command.makeBlitCommandEncoder())
         copy.copy(
             from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
-            sourceSize: MTLSize(width: 1, height: 1, depth: 1), to: buffer, destinationOffset: 0,
-            destinationBytesPerRow: 256, destinationBytesPerImage: 256
+            sourceSize: MTLSize(width: width, height: height, depth: 1), to: buffer, destinationOffset: 0,
+            destinationBytesPerRow: rowBytes, destinationBytesPerImage: rowBytes * height
         )
         copy.endEncoding()
         command.commit()
         command.waitUntilCompleted()
         try #require(command.status == .completed)
-        return Array(UnsafeBufferPointer(start: buffer.contents().assumingMemoryBound(to: UInt8.self), count: 4))
+        let start = buffer.contents().assumingMemoryBound(to: UInt8.self)
+        return (0..<height).flatMap { row in
+            UnsafeBufferPointer(start: start.advanced(by: row * rowBytes), count: width * 4)
+        }
+    }
+
+    private func firstPixel(_ texture: MTLTexture) throws -> [UInt8] {
+        try pixels(texture, width: 1, height: 1)
+    }
+
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func indexedCubesKeepTheirVisibleFacesWhenDrawOrderReverses() async throws {
+        let session = try await loadExample(name: "IndexedCubes")
+        defer { session.stop() }
+        let texture = try target(width: 96, height: 96)
+
+        func draw(_ elapsed: Double) async throws -> [UInt8] {
+            let error = await session.drawFrame(
+                LiveCanvasFrame(target: texture),
+                id: "cubes",
+                revision: session.frameRevision,
+                elapsed: elapsed
+            )
+            try #require(error == nil)
+            return try pixels(texture, width: texture.width, height: texture.height)
+        }
+
+        let forward = try await draw(0)
+        let reverse = try await draw(1)
+        #expect(forward == reverse)
+        var coral = Set<UInt8>()
+        var teal = Set<UInt8>()
+        for i in stride(from: 0, to: forward.count, by: 4) {
+            let blue = forward[i]
+            let red = forward[i + 2]
+            if red > blue { coral.insert(red) }
+            if blue > red { teal.insert(blue) }
+        }
+        // Each cube contributes both checkerboard shades as well as face lighting.
+        #expect(coral.count > 3)
+        #expect(teal.count > 3)
     }
 
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
