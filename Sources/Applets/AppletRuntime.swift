@@ -305,6 +305,9 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                 guard let texture = lua.withNativeField(in: "__applet_textures", key: name, lm_texture) ?? nil else {
                     throw LuaError(kind: .host, message: "Expected a Metal texture for canvas '\(name)'.")
                 }
+                guard texture.textureType == .type2D else {
+                    throw LuaError(kind: .host, message: "Canvas '\(name)' requires a single-sample 2D Metal texture.")
+                }
                 let identity = ObjectIdentifier(texture)
                 if let image = snapshots[identity] { return image }
                 // Core Image uses its own queue. Finish earlier live writes before taking a static snapshot.

@@ -1,8 +1,8 @@
-#import "LuaMetalInternal.h"
+#import "LuaMetalResources.h"
 
 enum { MaxDispatchThreads = 262144 };
 
-typedef enum { SlotUnused, SlotReadBuffer, SlotWriteBuffer, SlotPrimitiveStructure, SlotInstanceStructure, SlotIntersectionTable } KernelSlotType;
+typedef enum { SlotUnused, SlotReadBuffer, SlotWriteBuffer, SlotArgumentBuffer, SlotPrimitiveStructure, SlotInstanceStructure, SlotIntersectionTable } KernelSlotType;
 
 typedef struct {
     KernelSlotType type;
@@ -14,21 +14,45 @@ typedef enum { TextureUnused, TextureRead, TextureWrite } TextureAccess;
 typedef struct {
     MetalHandle handle;
     MetalHandle *intersectionTable; // Anchored by the second Lua uservalue.
+    CFTypeRef argumentLayouts[SlotCount];
     KernelBinding slots[SlotCount];
+    NSUInteger threadgroupMemory[SlotCount];
     TextureAccess textures[SlotCount];
+    MTLTextureType textureTypes[SlotCount];
 } ComputePipeline;
 
-static BOOL readKernelBindings(MTLComputePipelineReflection *reflection, ComputePipeline *pipeline) {
+CFTypeRef computeArgumentLayout(lua_State *L, NSUInteger slot) {
+    ComputePipeline *pipeline = luaL_checkudata(L, 1, COMPUTE_PIPELINE);
+    return pipeline->argumentLayouts[slot];
+}
+
+int releaseComputePipeline(lua_State *L) {
+    ComputePipeline *pipeline = lua_touserdata(L, 1);
+    for (NSUInteger i = 0; i < SlotCount; i++) {
+        if (pipeline->argumentLayouts[i]) CFRelease(pipeline->argumentLayouts[i]);
+        pipeline->argumentLayouts[i] = NULL;
+    }
+    return releaseHandle(L);
+}
+
+static BOOL readKernelBindings(MTLComputePipelineReflection *reflection, ComputePipeline *pipeline, id<MTLFunction> function) {
     for (id<MTLBinding> binding in reflection.bindings) {
         if (!binding.used) continue;
         if (binding.index >= SlotCount) return NO;
         if (binding.type == MTLBindingTypeTexture) {
             id<MTLTextureBinding> texture = (id<MTLTextureBinding>)binding;
-            if (texture.textureType != MTLTextureType2D || texture.isDepthTexture || texture.arrayLength != 1 ||
+            if (!supportedTextureType(texture.textureType) || texture.isDepthTexture || texture.arrayLength != 1 ||
                 (texture.textureDataType != MTLDataTypeFloat && texture.textureDataType != MTLDataTypeHalf)) return NO;
             if (binding.access == MTLBindingAccessReadOnly) pipeline->textures[binding.index] = TextureRead;
-            else if (binding.access == MTLBindingAccessWriteOnly) pipeline->textures[binding.index] = TextureWrite;
+            else if (binding.access == MTLBindingAccessWriteOnly && texture.textureType != MTLTextureTypeCube)
+                pipeline->textures[binding.index] = TextureWrite;
             else return NO;
+            pipeline->textureTypes[binding.index] = texture.textureType;
+            continue;
+        }
+        if (binding.type == MTLBindingTypeThreadgroupMemory) {
+            id<MTLThreadgroupBinding> memory = (id<MTLThreadgroupBinding>)binding;
+            pipeline->threadgroupMemory[binding.index] = MAX(1, memory.threadgroupMemoryDataSize);
             continue;
         }
         if (binding.type == MTLBindingTypeIntersectionFunctionTable) {
@@ -47,7 +71,13 @@ static BOOL readKernelBindings(MTLComputePipelineReflection *reflection, Compute
         if (binding.type != MTLBindingTypeBuffer) return NO;
         id<MTLBufferBinding> buffer = (id<MTLBufferBinding>)binding;
         MTLPointerType *pointer = buffer.bufferPointerType;
-        if (!pointer || pointer.elementIsArgumentBuffer || !buffer.bufferDataSize ||
+        if (pointer.elementIsArgumentBuffer) {
+            pipeline->argumentLayouts[binding.index] = newArgumentLayout(function, buffer);
+            if (!pipeline->argumentLayouts[binding.index]) return NO;
+            pipeline->slots[binding.index].type = SlotArgumentBuffer;
+            continue;
+        }
+        if (!pointer || !buffer.bufferDataSize ||
             buffer.bufferDataSize > (4 << 20)) return NO;
         pipeline->slots[binding.index] = (KernelBinding){
             binding.access == MTLBindingAccessReadOnly ? SlotReadBuffer : SlotWriteBuffer, buffer.bufferDataSize
@@ -120,7 +150,7 @@ int makeComputePipeline(lua_State *L) {
                                                        reflection:&reflection error:&error];
         }
         if (!state) failureReason = failureReason ?: error.localizedDescription ?: @"Invalid Metal compute kernel";
-        else if (!reflection || !readKernelBindings(reflection, pipeline))
+        else if (!reflection || !readKernelBindings(reflection, pipeline, function))
             failureReason = @"Unsupported Metal compute binding or missing linked intersection function at slots 0 through 7";
         else if (intersection) {
             failureReason = attachIntersectionTable(state, intersection, pipeline, context);
@@ -137,17 +167,6 @@ int makeComputePipeline(lua_State *L) {
     }
     return pipeline->handle.object ? 1 : luaL_error(L, "%s", failure);
 }
-
-typedef struct {
-    BufferStorage *storage;
-    int stackIndex;
-    CFTypeRef accelerationStructure;
-    CFTypeRef instancedMeshes;
-    CFTypeRef texture;
-    int textureIndex;
-    const char *bytes;
-    size_t length;
-} DispatchInput;
 
 static void checkSlots(lua_State *L, int table, ComputePipeline *pipeline, BOOL textures) {
     lua_pushnil(L);
@@ -169,6 +188,15 @@ static void readInputs(lua_State *L, Context *context, ComputePipeline *pipeline
         KernelBinding binding = pipeline->slots[slot];
         if (binding.type == SlotUnused || binding.type == SlotIntersectionTable) continue;
         lua_rawgeti(L, table, slot);
+        if (binding.type == SlotArgumentBuffer) {
+            ArgumentBuffer *args = luaL_checkudata(L, -1, ARGUMENT_BUFFER);
+            checkResourceOwner(L, -1, context);
+            if (args->layout != pipeline->argumentLayouts[slot] || count > args->maxThreads)
+                luaL_error(L, "incompatible Metal argument buffer or insufficient buffer records");
+            inputs[slot].arguments = args;
+            inputs[slot].stackIndex = lua_gettop(L);
+            continue;
+        }
         if (binding.type == SlotPrimitiveStructure || binding.type == SlotInstanceStructure) {
             BOOL instanced = binding.type == SlotInstanceStructure;
             MetalHandle *handle;
@@ -221,15 +249,20 @@ static void readTextures(lua_State *L, Context *context, ComputePipeline *pipeli
         MetalHandle *handle = luaL_checkudata(L, -1, TEXTURE);
         checkResourceOwner(L, -1, context);
         __unsafe_unretained id<MTLTexture> texture = (__bridge id<MTLTexture>)handle->object;
+        if (texture.textureType != pipeline->textureTypes[slot])
+            luaL_error(L, "Metal compute texture type mismatch at slot %d", slot);
+        if (access == TextureRead && !(texture.usage & MTLTextureUsageShaderRead))
+            luaL_error(L, "Metal compute texture slot %d requires shader read usage", slot);
         if (access == TextureWrite) {
             if (!(texture.usage & MTLTextureUsageShaderWrite))
                 luaL_error(L, "writable texture slot %d requires a compute texture", slot);
-            if (grid.width > texture.width || grid.height > texture.height)
+            NSUInteger layers = texture.textureType == MTLTextureType2DArray ? texture.arrayLength : texture.depth;
+            if (grid.width > texture.width || grid.height > texture.height || grid.depth > layers)
                 luaL_error(L, "dispatch exceeds output texture at slot %d", slot);
         }
         for (int earlier = 0; earlier < slot; earlier++) {
-            if (inputs[earlier].texture == handle->object &&
-                (access == TextureWrite || pipeline->textures[earlier] == TextureWrite))
+            if ((access == TextureWrite || pipeline->textures[earlier] == TextureWrite) &&
+                texturesAlias(texture, (__bridge id<MTLTexture>)inputs[earlier].texture))
                 luaL_error(L, "compute output textures must be distinct from all other bindings");
         }
         inputs[slot].texture = handle->object;
@@ -237,27 +270,140 @@ static void readTextures(lua_State *L, Context *context, ComputePipeline *pipeli
     }
 }
 
-static int dispatch(lua_State *L, BOOL twoDimensional) {
+static MTLSize threadgroupSize(lua_State *L, int options, MTLSize grid,
+                               __unsafe_unretained id<MTLComputePipelineState> state) {
+    MTLSize limit = state.device.maxThreadsPerThreadgroup;
+    NSUInteger total = state.maxTotalThreadsPerThreadgroup;
+    NSUInteger width = MIN(grid.width, MIN(limit.width, MIN(total, state.threadExecutionWidth)));
+    NSUInteger height = MIN(grid.height, MIN(limit.height, MIN(8, total / width)));
+    MTLSize group = MTLSizeMake(width, height, 1);
+    MTLSize required = MTLSizeMake(0, 0, 0);
+    if (@available(macOS 26.0, *)) required = state.requiredThreadsPerThreadgroup;
+    if (required.width) group = required;
+    if (!options) return group;
+    lua_pushliteral(L, "threadsPerThreadgroup");
+    lua_rawget(L, options);
+    if (!lua_isnil(L, -1)) {
+        luaL_checktype(L, -1, LUA_TTABLE);
+        if (lua_rawlen(L, -1) != 3) luaL_error(L, "expected three threadgroup dimensions");
+        lua_rawgeti(L, -1, 1);
+        lua_rawgeti(L, -2, 2);
+        lua_rawgeti(L, -3, 3);
+        lua_Integer x = luaL_checkinteger(L, -3), y = luaL_checkinteger(L, -2), z = luaL_checkinteger(L, -1);
+        if (x < 1 || y < 1 || z < 1 || (NSUInteger)x > limit.width || (NSUInteger)y > limit.height ||
+            (NSUInteger)z > limit.depth || (NSUInteger)x > total || (NSUInteger)y > total / x ||
+            (NSUInteger)z > total / x / y)
+            luaL_error(L, "threadgroup dimensions exceed Metal pipeline limits");
+        if (required.width && (x != required.width || y != required.height || z != required.depth))
+            luaL_error(L, "threadgroup dimensions must match the kernel requirement");
+        group = MTLSizeMake(x, y, z);
+        lua_pop(L, 3);
+    }
+    lua_pop(L, 1);
+    return group;
+}
+
+static void readThreadgroupMemory(lua_State *L, int options, ComputePipeline *pipeline,
+                                  NSUInteger budget, NSUInteger lengths[SlotCount]) {
+    if (options) {
+        lua_pushliteral(L, "threadgroupMemory");
+        lua_rawget(L, options);
+    } else {
+        lua_pushnil(L);
+    }
+    if (!lua_isnil(L, -1)) {
+        luaL_checktype(L, -1, LUA_TTABLE);
+        lua_pushnil(L);
+        while (lua_next(L, -2)) {
+            lua_Integer slot = lua_tointeger(L, -2);
+            if (!lua_isinteger(L, -2) || slot < 0 || slot >= SlotCount || !pipeline->threadgroupMemory[slot])
+                luaL_error(L, "unexpected Metal threadgroup memory binding");
+            lua_Integer length = luaL_checkinteger(L, -1);
+            if (length < 1 || length % 16 || (NSUInteger)length < pipeline->threadgroupMemory[slot] ||
+                (NSUInteger)length > budget)
+                luaL_error(L, "threadgroup memory length must cover the reflected data, align to 16 bytes, and fit in the pipeline budget");
+            lengths[slot] = length;
+            budget -= length;
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+    for (int slot = 0; slot < SlotCount; slot++)
+        if (pipeline->threadgroupMemory[slot] && !lengths[slot])
+            luaL_error(L, "missing Metal threadgroup memory at slot %d", slot);
+}
+
+static int dispatch(lua_State *L, int dimensions, Metal4Dispatch *metal4Pass) {
     Context *context = lua_touserdata(L, lua_upvalueindex(1));
     ComputePipeline *pipeline = luaL_checkudata(L, 1, COMPUTE_PIPELINE);
     lua_Integer width = luaL_checkinteger(L, 2);
     luaL_argcheck(L, width > 0 && width <= MaxDispatchThreads, 2, "expected 1 through 262144 threads");
-    lua_Integer height = twoDimensional ? luaL_checkinteger(L, 3) : 1;
+    lua_Integer height = dimensions >= 2 ? luaL_checkinteger(L, 3) : 1;
     luaL_argcheck(L, height > 0 && height <= MaxDispatchThreads / width, 3, "grid exceeds dispatch thread limit");
-    MTLSize grid = MTLSizeMake(width, height, 1);
-    int buffers = twoDimensional ? 4 : 3;
+    lua_Integer depth = dimensions == 3 ? luaL_checkinteger(L, 4) : 1;
+    luaL_argcheck(L, depth > 0 && depth <= MaxDispatchThreads / width / height, 4, "grid exceeds dispatch thread limit");
+    MTLSize grid = MTLSizeMake(width, height, depth);
+    int buffers = dimensions + 2;
     int textures = lua_isnoneornil(L, buffers + 1) ? 0 : buffers + 1;
+    int options = lua_isnoneornil(L, buffers + 2) ? 0 : buffers + 2;
     luaL_checktype(L, buffers, LUA_TTABLE);
     if (textures) luaL_checktype(L, textures, LUA_TTABLE);
+    if (options) luaL_checktype(L, options, LUA_TTABLE);
     checkResourceOwner(L, 1, context);
     if (context->rendering) return luaL_error(L, "nested Metal passes are unavailable");
     BOOL live = context->frameCommand != nil;
+    if (live && metal4Pass) return luaL_error(L, "Metal 4 submission requires a separate command scope");
     if (live) checkFramePass(L, context);
 
+    __unsafe_unretained id<MTLComputePipelineState> state = (__bridge id<MTLComputePipelineState>)pipeline->handle.object;
+    MTLSize group = threadgroupSize(L, options, grid, state);
+    NSUInteger lengths[SlotCount] = {0};
+    NSUInteger maxMemory = state.device.maxThreadgroupMemoryLength;
+    NSUInteger staticMemory = state.staticThreadgroupMemoryLength;
+    readThreadgroupMemory(L, options, pipeline, maxMemory - MIN(maxMemory, staticMemory), lengths);
     DispatchInput inputs[SlotCount] = {0};
     luaL_checkstack(L, 2 * SlotCount + 8, "compute bindings");
-    readInputs(L, context, pipeline, buffers, grid.width * grid.height, inputs);
+    readInputs(L, context, pipeline, buffers, grid.width * grid.height * grid.depth, inputs);
     readTextures(L, context, pipeline, textures, grid, inputs);
+    int waitIndex = 0, updateIndex = 0;
+    if (options) {
+        lua_pushliteral(L, "waitForFence");
+        lua_rawget(L, options);
+        if (!lua_isnil(L, -1)) waitIndex = lua_gettop(L);
+        lua_pushliteral(L, "updateFence");
+        lua_rawget(L, options);
+        if (!lua_isnil(L, -1)) updateIndex = lua_gettop(L);
+        if ((waitIndex || updateIndex) && !live)
+            return luaL_error(L, "compute fences require a command recording scope");
+    }
+    for (int i = 0; i < SlotCount; i++) {
+        if (!inputs[i].arguments) continue;
+        for (int j = 0; j < SlotCount; j++) {
+            __unsafe_unretained id resource = (__bridge id)inputs[i].arguments->resources[j];
+            if (![resource conformsToProtocol:@protocol(MTLTexture)]) continue;
+            for (int k = 0; k < SlotCount; k++)
+                if (pipeline->textures[k] == TextureWrite && texturesAlias(resource, (__bridge id)inputs[k].texture))
+                    return luaL_error(L, "argument buffer texture aliases a compute output");
+        }
+    }
+    if (metal4Pass) {
+        metal4Pass->pipeline = pipeline->handle.object;
+        metal4Pass->grid = grid;
+        metal4Pass->group = group;
+        memcpy(metal4Pass->inputs, inputs, sizeof(inputs));
+        memcpy(metal4Pass->lengths, lengths, sizeof(lengths));
+        for (int i = 0; i < SlotCount; i++)
+            if (pipeline->slots[i].type == SlotIntersectionTable)
+                metal4Pass->intersectionTables[i] = pipeline->intersectionTable->object;
+        // Anchor inline strings, textures, the pipeline and exact storage versions until commit feedback.
+        int top = lua_gettop(L);
+        lua_createtable(L, top, 0);
+        for (int i = 1; i <= top; i++) {
+            lua_pushvalue(L, i);
+            lua_rawseti(L, -2, i);
+        }
+        return 1;
+    }
     if (live) {
         lua_createtable(L, SlotCount + 1, SlotCount);
         int resources = lua_gettop(L);
@@ -273,7 +419,7 @@ static int dispatch(lua_State *L, BOOL twoDimensional) {
                 lua_pushvalue(L, input.textureIndex);
                 lua_rawseti(L, resources, slot + 2);
             }
-            if (input.accelerationStructure) {
+            if (input.accelerationStructure || input.arguments) {
                 lua_pushvalue(L, input.stackIndex);
                 lua_rawseti(L, resources, SlotCount + slot + 2);
             }
@@ -281,16 +427,19 @@ static int dispatch(lua_State *L, BOOL twoDimensional) {
         }
     }
 
+    __unsafe_unretained id<MTLFence> waitFence = waitIndex ? commandFence(L, context, waitIndex, NO) : nil;
+    __unsafe_unretained id<MTLFence> updateFence = updateIndex ? commandFence(L, context, updateIndex, YES) : nil;
     char failure[2048] = {0};
     @autoreleasepool {
         id<MTLCommandBuffer> command = live ? context->frameCommand : [queueFor(context) commandBuffer];
         id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
         if (!encoder) strlcpy(failure, "Unable to allocate Metal compute encoder", sizeof(failure));
         else {
-            id<MTLComputePipelineState> state = (__bridge id<MTLComputePipelineState>)pipeline->handle.object;
+            if (waitFence) [encoder waitForFence:waitFence];
             [encoder setComputePipelineState:state];
             for (int slot = 0; slot < SlotCount; slot++) {
                 DispatchInput input = inputs[slot];
+                if (lengths[slot]) [encoder setThreadgroupMemoryLength:lengths[slot] atIndex:slot];
                 if (pipeline->slots[slot].type == SlotIntersectionTable)
                     [encoder setIntersectionFunctionTable:(__bridge id<MTLIntersectionFunctionTable>)pipeline->intersectionTable->object
                                             atBufferIndex:slot];
@@ -299,14 +448,20 @@ static int dispatch(lua_State *L, BOOL twoDimensional) {
                     for (id<MTLAccelerationStructure> mesh in (__bridge NSArray *)input.instancedMeshes)
                         [encoder useResource:mesh usage:MTLResourceUsageRead];
                     [encoder setAccelerationStructure:(__bridge id<MTLAccelerationStructure>)input.accelerationStructure atBufferIndex:slot];
+                } else if (input.arguments) {
+                    for (NSUInteger i = 0; i < SlotCount; i++) {
+                        id resource = (__bridge id)input.arguments->resources[i];
+                        if ([resource conformsToProtocol:@protocol(MTLResource)])
+                            [encoder useResource:resource usage:MTLResourceUsageRead];
+                    }
+                    [encoder setBuffer:(__bridge id<MTLBuffer>)input.arguments->handle.object offset:0 atIndex:slot];
                 } else if (input.storage)
                     [encoder setBuffer:(__bridge id<MTLBuffer>)input.storage->handle.object offset:0 atIndex:slot];
                 else if (input.bytes)
                     [encoder setBytes:input.bytes length:input.length atIndex:slot];
             }
-            NSUInteger groupWidth = MIN(grid.width, MIN(state.threadExecutionWidth, state.maxTotalThreadsPerThreadgroup));
-            NSUInteger groupHeight = MIN(grid.height, MIN(8, state.maxTotalThreadsPerThreadgroup / groupWidth));
-            [encoder dispatchThreads:grid threadsPerThreadgroup:MTLSizeMake(groupWidth, groupHeight, 1)];
+            [encoder dispatchThreads:grid threadsPerThreadgroup:group];
+            if (updateFence) [encoder updateFence:updateFence];
             [encoder endEncoding];
             if (live) context->frameFailed = NO;
             else {
@@ -320,5 +475,55 @@ static int dispatch(lua_State *L, BOOL twoDimensional) {
     return failure[0] ? luaL_error(L, "%s", failure) : 0;
 }
 
-int compute(lua_State *L) { return dispatch(L, NO); }
-int compute2D(lua_State *L) { return dispatch(L, YES); }
+int compute(lua_State *L) { return dispatch(L, 1, NULL); }
+int compute2D(lua_State *L) { return dispatch(L, 2, NULL); }
+int compute3D(lua_State *L) { return dispatch(L, 3, NULL); }
+
+static int prepareMetal4Pass(lua_State *L) {
+    return dispatch(L, 3, lua_touserdata(L, lua_upvalueindex(2)));
+}
+
+int submitMetal4(lua_State *L) {
+    Context *context = lua_touserdata(L, lua_upvalueindex(1));
+    MetalHandle *queue = luaL_checkudata(L, 1, METAL4_QUEUE);
+    checkResourceOwner(L, 1, context);
+    BOOL batch = lua_istable(L, 2);
+    NSUInteger count = batch ? lua_rawlen(L, 2) : 1;
+    luaL_argcheck(L, count > 0 && count <= 16, 2, "expected 1 through 16 ordered compute passes");
+    if (batch) {
+        lua_pushnil(L);
+        while (lua_next(L, 2)) {
+            lua_Integer key = lua_tointeger(L, -2);
+            if (!lua_isinteger(L, -2) || key < 1 || (NSUInteger)key > count)
+                return luaL_error(L, "expected a dense list of Metal 4 compute passes");
+            lua_pop(L, 1);
+        }
+    }
+    Metal4Dispatch passes[16] = {0};
+    lua_settop(L, batch ? 2 : 8);
+    lua_createtable(L, (int)count, 0);
+    int pins = lua_gettop(L);
+    for (NSUInteger i = 0; i < count; i++) {
+        if (batch) {
+            lua_rawgeti(L, 2, i+1);
+            luaL_checktype(L, -1, LUA_TTABLE);
+        }
+        int spec = lua_gettop(L);
+        lua_pushvalue(L, lua_upvalueindex(1));
+        lua_pushlightuserdata(L, &passes[i]);
+        lua_pushcclosure(L, prepareMetal4Pass, 2);
+        for (int arg = 1; arg <= 7; arg++) {
+            if (batch) lua_rawgeti(L, spec, arg);
+            else lua_pushvalue(L, 1+arg);
+        }
+        lua_call(L, 7, 1);
+        lua_rawseti(L, pins, i+1);
+        if (batch) lua_pop(L, 1);
+    }
+    char error[2048] = {0};
+    @autoreleasepool {
+        NSString *failure = runMetal4(context, queue, passes, count);
+        if (failure) strlcpy(error, failure.UTF8String, sizeof(error));
+    }
+    return error[0] ? luaL_error(L, "%s", error) : 0;
+}

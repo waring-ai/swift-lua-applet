@@ -21,6 +21,7 @@
 // Opaque triangles keep the default geometry offset of zero.
 enum { ProceduralFunctionIndex = 1 };
 enum { SlotCount = 8, MaxBytes = 4096, PassVertexLimit = 262144, ResourceBudget = 32 << 20 };
+enum { MaxPendingCommands = 16 };
 
 typedef struct {
     CFTypeRef object;
@@ -50,6 +51,10 @@ typedef struct {
     __unsafe_unretained id<MTLTexture> drawableTexture;
     NSUInteger framePasses;
     BOOL frameFailed, presented;
+    uint64_t frameGeneration, nextCommandGeneration;
+    void *recordingOwnedCommand;
+    size_t commandQueues, commandBuffers, synchronizationObjects;
+    CFTypeRef pendingCommands[MaxPendingCommands];
 } Context;
 
 typedef struct {
@@ -57,6 +62,7 @@ typedef struct {
 } IndirectDraw;
 
 #pragma GCC visibility push(hidden)
+int releaseHandle(lua_State *L);
 BufferStorage *newBufferStorage(lua_State *L, int contextIndex, size_t count);
 void retainBuffer(BufferStorage *storage, id<MTLBuffer> buffer);
 int makeIndirectDraw(lua_State *L);
@@ -70,6 +76,20 @@ void pinStorageInTable(lua_State *L, int table, int version, BufferStorage *stor
 void pinFrameResources(lua_State *L, Context *context);
 void checkResourceOwner(lua_State *L, int handle, Context *context);
 void checkPipelineBudget(lua_State *L, Context *context);
+void registerMetalCommands(lua_State *L);
+void drainMetalCommands(lua_State *L, Context *context);
+void releaseMetalCommands(Context *context);
+id<MTLFence> commandFence(lua_State *L, Context *context, int argument, BOOL update);
+NSUInteger dimension(lua_State *L, int index);
+const char *texelLengthError(MTLPixelFormat format);
+size_t bytesPerPixel(MTLPixelFormat format);
+BOOL supportedTextureType(MTLTextureType type);
+BOOL texturesAlias(id<MTLTexture> first, id<MTLTexture> second);
+int makeTextureDescriptor(lua_State *L);
+int makeTextureView(lua_State *L);
+int generateMipmaps(lua_State *L);
+int readPixels(lua_State *L);
+int writeRegion(lua_State *L);
 int supportsRaytracing(lua_State *L);
 extern NSString *const accelerationBudgetExceeded;
 typedef NSString *(^AccelerationUpdate)(MetalHandle *liveWork);
@@ -86,4 +106,6 @@ int makeTriangleAccelerationStructure(lua_State *L);
 int makeComputePipeline(lua_State *L);
 int compute(lua_State *L);
 int compute2D(lua_State *L);
+int compute3D(lua_State *L);
+id<MTLHeap> checkMetalHeap(lua_State *L, int index, Context *context);
 #pragma GCC visibility pop

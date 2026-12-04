@@ -289,6 +289,34 @@ public nonisolated enum AppletReference {
         later lighting pass. RGBA16Float uses eight packed bytes per texel for readback and region uploads.
         The final presentation pipeline uses one BGRA8 output.
 
+        Create mipmapped textures with metal.makeTextureDescriptor. For example:
+        `metal.makeTextureDescriptor{type = "2dArray", width = 64, height = 64, arrayLength = 4, mipmapLevelCount = 7}`.
+        Select a layer or mip with `metal.makeTextureView(texture, {type = "2d", baseSlice = 1, baseLevel = 2})`.
+        Use `texture:generateMipmaps()` after uploading the base level. Volumes use type "3d" and a depth.
+        Region writes and readback accept a final subresource table with level, slice, z and depth.
+        Use `metal.compute3D(kernel, w, h, d, buffers, textures, options)` for a native 3D grid.
+        Optional threadsPerThreadgroup = {x, y, z} and threadgroupMemory = {[0] = bytes} configure a dispatch.
+
+        Check metal.supportsTextureSampleCount(n), then set sampleCount for automatic MSAA resolve in render or present. For explicit
+        resolves use renderInto with {loadAction = "clear", resolve = target}. Pipeline options also include
+        stencil, cullMode and frontFacingWinding. Render encoders can setStencilReferenceValue, setCullMode
+        and setFrontFacingWinding between draws.
+
+        Allocate private heap storage with `local heap = metal.makeHeap(bytes)` and
+        `metal.makeHeapBuffer(heap, length)`, or pass heap to makeTextureDescriptor.
+        Bind read-only resource structs with `metal.makeArgumentBuffer(pipeline, slot, members, stage)`.
+        Member keys are MSL resource IDs. Use setVertexArgumentBuffer, setFragmentArgumentBuffer,
+        setMeshArgumentBuffer, or pass the handle at its compute buffer slot.
+
+        Outside a frame, use `local command = metal.newCommandQueue():commandBuffer()`. Inside
+        `command:encode(function(c) ... end)` encode render and compute passes or call
+        `c:blit(function(b) ... end)` for GPU copies and fills. Call commit(), then waitUntilCompleted()
+        before consuming results on the CPU. The same blit methods work on `metal.frameCommandBuffer()`
+        during a live frame. Use metal.newFence() for encoder dependencies and metal.newSharedEvent()
+        for event signaling. For Metal 4 compute, check `metal.supportsMetal4()`, create a queue with
+        `metal.makeMetal4CommandQueue()`, then call `metal.submitMetal4(queue, kernel, w, h, d, buffers, textures)`
+        outside a recording scope. It also accepts an ordered list of compute dispatches.
+
         ## Live Metal canvas
 
         Return `ui.canvas{ id = "scene", height = 240, on_frame = function(frame) ... end }` for a

@@ -59,6 +59,28 @@ Use separate input and output textures within a pass. A later pass may sample a 
 
 For example, `atlas:writeRegion(8, 4, 2, 1, string.char(0, 0, 255, 255, 255, 0, 0, 255))` paints a red pixel and a blue pixel side by side. Call it between render passes. Outside a live frame the copy completes before the call returns. Inside a live frame, earlier draws see the original pixels and later draws see the update. Discarding the frame also discards its uploads. Upload staging counts toward the buffer budget, with rows aligned to 256 bytes and the allocation rounded up to 4 KiB.
 
+## Texture descriptors and views
+
+`metal.makeTextureDescriptor(options)` allocates a private texture with shader-read and view usage. Set `type` to `"2d"` (default), `"2dArray"`, `"cube"` or `"3d"`. Supply `width` and `height`. Cube faces must be square and `height` defaults to `width` for cubes. Use `arrayLength` for 2D array layers or `depth` for 3D slices. Extents are limited to 2,048 texels for 2D textures and 512 for 3D textures. Arrays can have up to 2,048 layers, subject to the texture budget.
+
+`pixelFormat` accepts `"bgra8Unorm"` (default), `"rg16Float"` and `"rgba16Float"`. Set `mipmapLevelCount` from 1 through the full mip chain length. Set `shaderWrite = true` for compatible compute outputs and `renderTarget = true` for color attachments. Render into 2D views to target one array layer or cube face. An optional `heap` allocates the same descriptor from an existing Metal heap.
+
+```lua
+local atlas = metal.makeTextureDescriptor{
+    type = "2dArray", width = 32, height = 32, arrayLength = 2, mipmapLevelCount = 6,
+}
+atlas:writeRegion(0, 0, 32, 32, firstLayer, {slice = 0})
+atlas:writeRegion(0, 0, 32, 32, secondLayer, {slice = 1})
+atlas:generateMipmaps()
+local preview = metal.makeTextureView(atlas, {type = "2d", baseSlice = 1, baseLevel = 2})
+local pixels = preview:readPixels()
+```
+
+- `texture:writeRegion(x, y, width, height, bytes, subresource)` and `texture:readPixels(subresource)` accept an optional table with zero-based `level`, `slice` and `z`. Cube slices follow +X, −X, +Y, −Y, +Z, −Z order. 3D transfers pack rows in increasing depth order. An optional `depth` selects the number of slices starting at `z` and defaults to the remainder of the volume at that mip level.
+- `metal.makeTextureView(texture, options)` shares storage and format with the original descriptor texture. Specify zero-based `baseLevel` and `baseSlice` with optional `levelCount` and `sliceCount`. With `type = "2d"`, a view selects one array layer or cube face. Operations on a view use coordinates relative to the view. A pass cannot write shared storage while sampling any view of it.
+- `texture:generateMipmaps()` populates lower mip levels from the first level in the selected texture or view. Upload each base array layer or cube face before generating the chain. Live uploads and mip generation execute in call order between passes. Each operation consumes one pass. Read pixels after the live frame has completed.
+- The fourth argument to `metal.makeSamplerState(filter, address, comparison, mipFilter)` selects `"notMipmapped"` (default), `"nearest"` or `"linear"` mip filtering. Bind textures and views to matching Metal shader types, including `texture2d_array`, `texturecube` and `texture3d`.
+
 ## Multiple render targets and deferred lighting
 
 [DeferredLighting.lua](Examples/DeferredLighting.lua) renders 37 hexagonal columns and their plinth in one instanced camera draw. Its fragment shader writes base color and a world-space normal with camera-space depth. A full-screen pass reconstructs world positions and applies two moving point lights and a shadowed directional light. The fixed camera lets the applet reuse both geometry textures and the shadow map on every frame.
@@ -128,6 +150,34 @@ Declare the shader argument as `depth2d<float>`. With normalized top-left UV coo
 
 To check the same scene in standalone Lua, run `make` and `lua Tests/ShadowGarden.lua` from the package directory using Lua 5.4. The test reads the final camera image at two predicted shadow positions.
 
+## Multisampling, stencil and face culling
+
+Set `sampleCount` in a render pipeline's options to enable MSAA. The default is 1. Call `metal.supportsTextureSampleCount(n)` to check a sample count before allocating targets. LuaMetal accepts 1, 2, 4 and 8 when supported by the device. Both `metal.render` and `metal.present` resolve automatically into a single-sample color texture.
+
+For an explicit resolve, pass a multisample color target and a separate single-sample texture of the same size and format. The options table in `renderInto` accepts `loadAction` (the same `"load"` or `"clear"` as the string argument) and `resolve`. For two color attachments, provide a resolve list in the same order as the color targets.
+
+```lua
+local pipeline = metal.makeRenderPipelineState(shader, "project", "surface", {
+    sampleCount = 4, depth = "less", cullMode = "back"
+})
+local color = metal.makeRenderTexture(width, height, "bgra8Unorm", 4)
+local resolved = metal.makeRenderTexture(width, height, "bgra8Unorm")
+metal.renderInto(pipeline, color, drawScene, {loadAction = "clear", resolve = resolved})
+```
+
+A pass with explicit resolves discards multisample color storage after writing the resolved output. Omit `resolve` to store the samples for another pass. A depth-only pipeline can also declare `sampleCount` and render into `metal.makeDepthTexture(width, height, sampleCount)`. Implicit depth and stencil attachments use the pipeline's sample count. Pipeline switches require matching sample counts and attachment formats.
+
+Set `cullMode` to `"none"` (default), `"front"` or `"back"`, and `frontFacingWinding` to `"clockwise"` (default) or `"counterClockwise"`. Each pipeline bind applies those defaults. Call `encoder:setCullMode(mode)` and `encoder:setFrontFacingWinding(winding)` to override them for subsequent draws.
+
+A pipeline with a `stencil` options table uses a private 8-bit stencil attachment. It clears to 0 at the start of each pass. Set `stencilClearValue` in the `renderInto` options to clear to another value from 0 through 255. Call `encoder:setStencilReferenceValue(value)` to select the comparison and replacement value for subsequent draws. A pass can switch between stencil-writing and stencil-testing pipelines with matching attachments. Supply optional `front` and `back` tables within `stencil` to override individual options for each face.
+
+| Stencil option | Values |
+|---|---|
+| `compare` | `"never"`, `"less"`, `"equal"`, `"lessEqual"`, `"greater"`, `"notEqual"`, `"greaterEqual"`, or `"always"` (default). |
+| `stencilFailure`, `depthFailure`, `pass` | `"keep"` (default), `"zero"`, `"replace"`, `"incrementClamp"`, `"decrementClamp"`, `"invert"`, `"incrementWrap"`, or `"decrementWrap"`. |
+| `readMask`, `writeMask` | Unsigned 8-bit masks, both defaulting to 255. |
+| `front`, `back` | Optional per-face tables. A supplied table defines a complete face state with the same defaults. |
+
 ## Instanced drawing
 
 [InstancedCubes.lua](Examples/InstancedCubes.lua) draws a grid of 100 colored cubes in one indexed call. The mesh supplies each corner and its shade. A second buffer supplies one center and color per cube.
@@ -169,7 +219,7 @@ metal.present(drawPipeline, function(e)
 end)
 ```
 
-`metal.compute(pipeline, threadCount, bindings)` dispatches a one-dimensional grid of 1–262144 threads. Index a record with `uint i [[thread_position_in_grid]]`. The module chooses the threadgroup width. Provide every active MSL buffer slot (0–7) in the bindings table, using its zero-based number as the key.
+`metal.compute(pipeline, threadCount, bindings)` dispatches a one-dimensional grid of 1–262144 threads. Index a record with `uint i [[thread_position_in_grid]]`. The module chooses threadgroup dimensions unless they are supplied explicitly. Provide every active MSL buffer slot (0–7) in the bindings table, using its zero-based number as the key.
 
 | Lua binding | Kernel access |
 |---|---|
@@ -180,6 +230,21 @@ end)
 For a buffer binding, supply at least one complete MSL record per dispatched thread. Kernels are responsible for keeping their accesses in range. Compute buffers are initialized once from Lua and updated on the GPU. Use ordinary buffers for Lua `buffer:write` and index data. Both kinds share the same allocation limits.
 
 Call `metal.compute` between passes. In a live frame it consumes one pass and runs in submission order on the same command buffer as presentation. If the host discards the frame before submission, its kernels never update the buffers. Outside a live frame the call waits for completion, so standalone Lua can use the same kernel followed by `metal.render`.
+
+### Volumes and threadgroup memory
+
+Use `metal.compute3D(pipeline, width, height, depth, buffers[, textures[, options]])` with MSL `uint3 p [[thread_position_in_grid]]`. The 262144-thread limit and reflected buffer size checks apply to the product of all three extents.
+
+The trailing options table also works with `compute` and `compute2D`. Supply `threadsPerThreadgroup = {x, y, z}` to choose the group dimensions, and `threadgroupMemory` to allocate dynamic shared scratch space at active MSL `[[threadgroup(index)]]` slots. Pass `nil` for the texture bindings when the kernel only uses buffers.
+
+```lua
+metal.compute3D(volumeKernel, 16, 16, 8, {[0] = voxels}, nil, {
+    threadsPerThreadgroup = {4, 4, 2},
+    threadgroupMemory = {[0] = 128}  -- 32 float scratch elements
+})
+```
+
+Group dimensions must fit the device's per-axis limits and the pipeline's maximum group size. Dispatch covers the exact grid, so boundary groups may be partial. Each active scratch slot requires a byte length that covers the reflected element, is a multiple of 16, and fits the device's available threadgroup memory after static allocations. Size each slot for the kernel's actual indexing.
 
 ## Ray-traced reflections
 
@@ -318,7 +383,7 @@ metal.compute2D(kernel, width, height, rates, {[0] = field, [1] = scratch})
 
 `metal.compute2D(pipeline, width, height, buffers, textures)` runs one thread per grid point. Use `uint2 p [[thread_position_in_grid]]` in the kernel. Both dimensions must be positive, with at most 262144 threads in total. The existing per-thread buffer length check uses the total grid size. Each dispatch uses one pass regardless of dimensions.
 
-The two tables use independent zero-based slots 0–7 for MSL `[[buffer(n)]]` and `[[texture(n)]]`. Supply an empty buffer table for a texture-only kernel. The texture table is optional for buffer-only kernels and is also accepted as the fourth argument to 1D `metal.compute`. Bind every active slot. Use separate read and write texture arguments of type `texture2d<float>` or `texture2d<half>` with the appropriate MSL access qualifier. Each output must be writable, cover the dispatch grid, and be distinct from every other texture binding. Inputs may be uploaded, rendered, or compute textures. The kernel chooses valid read coordinates for each input.
+The two tables use independent zero-based slots 0–7 for MSL `[[buffer(n)]]` and `[[texture(n)]]`. Supply an empty buffer table for a texture-only kernel. The texture table is optional for buffer-only kernels and is also accepted as the fourth argument to 1D `metal.compute`. Bind every active slot. Match each texture’s shape and access qualifier in MSL. The supported element types are `float` and `half`; cube bindings are read-only. Each output must be writable, cover the dispatch grid, and be distinct from every other texture binding. Inputs may be uploaded, rendered, or compute textures. The kernel chooses valid read coordinates for each input.
 
 `metal.makeComputeTexture(width, height, format, bytes)` accepts these formats. Upload rows top to bottom without padding. Region writes and readback use the same layout.
 
@@ -349,6 +414,46 @@ encoder:drawIndexedPrimitives("triangle", 36, "uint16", indices, 0, 100)
 
 Vertex and fragment buffer bindings capture the bytes at bind time. Bind again after a write to use the update in the same pass. Indexed draws capture their index buffer when the draw is encoded. Earlier draws keep their original bytes even while frames overlap. A write normally updates storage in place. If a pass still holds the storage, the first write creates a full copy charged to the same 32 MiB buffer budget. If the copy cannot be allocated, the write raises an error and the previous bytes remain available.
 
+## Heaps and argument buffers
+
+`metal.makeHeap(bytes)` reserves a private, hazard-tracked Metal heap from the state's buffer budget. Allocate GPU-writable storage with `metal.makeHeapBuffer(heap, byteLength)`, or pass `heap` to `makeTextureDescriptor`. Initialize heap storage before reading it. Use a compute kernel or blit for a buffer, or `writeRegion` for a color texture. Resources retain their heap, including through texture views and in-flight passes. The heap reservation is charged once.
+
+Use `metal.makeArgumentBuffer(pipeline, slot, members[, stage])` to group resources for a shader parameter such as `constant Material& material [[buffer(0)]]`. The stage defaults to `"compute"` for compute pipelines and `"fragment"` for render pipelines. The shader declares the layout:
+
+```metal
+struct Material {
+    constant float4 *tint [[id(0)]];
+    texture2d<float> image [[id(1)]];
+    sampler filtering [[id(2)]];
+};
+```
+
+```lua
+local material = metal.makeArgumentBuffer(pipeline, 0, {
+    [0] = tintBuffer, [1] = image, [2] = sampler
+}, "fragment")
+-- Inside a draw using this pipeline
+encoder:setFragmentArgumentBuffer(0, material)
+```
+
+The supported layout is a flat struct with up to eight buffer, texture, or sampler members at IDs 0–7. Resource members are read-only to the shader. An argument buffer captures the exact ordinary-buffer versions current at creation. Rebuild it to see later Lua writes to those buffers. GPU writes to a bound compute buffer remain visible to subsequent ordered passes. Use `setVertexArgumentBuffer` or `setMeshArgumentBuffer` for geometry stages, or pass the argument buffer in the normal compute buffer table. Each handle belongs to its pipeline, stage and slot.
+
+## Metal 4 compute submission
+
+On macOS 26 or later, check `metal.supportsMetal4()` before calling `metal.makeMetal4CommandQueue()`. Submit one compute dispatch using the same arguments as `compute3D`, or supply an ordered list of up to 16 dispatches. For example, the following batch writes a heap buffer and reads it in a second kernel:
+
+```lua
+local queue = metal.makeMetal4CommandQueue()
+local heap = metal.makeHeap(1024 * 1024)
+local data = metal.makeHeapBuffer(heap, 16)
+metal.submitMetal4(queue, {
+    {store, 1, 1, 1, {[0] = data, [1] = string.pack("<ffff", 0, 1, 0, 1)}},
+    {show, 1, 1, 1, {[0] = data}, {[0] = output}}
+})
+```
+
+The implementation validates the full batch before submission, encodes one native Metal 4 command buffer, and inserts GPU barriers between dependent dispatches. It builds argument tables and makes indirectly referenced resources resident, including heap allocations. Submission runs outside live frames and Lua-owned recording scopes. It orders work after earlier host-queue passes and returns after command feedback. When sharing resources with another Lua-owned queue, complete that producer before submitting here. For asynchronous submission and render or blit passes, use `newCommandQueue`. [Executable resource and submission example](Tests/ResourceSubmission.lua)
+
 ## Live applet frames
 
 ```lua
@@ -375,11 +480,81 @@ Each frame allows 16 passes, including one per compute dispatch, region upload, 
 | `setRenderPipelineState` | A pipeline with the same color and depth attachment formats as the initial pipeline |
 | `setVertexBytes`, `setFragmentBytes` | Zero-based slot and a packed binary string of 1–4096 bytes |
 | `setVertexBuffer`, `setFragmentBuffer` | Slot, buffer created by `metal.makeBuffer(bytes)`, optional 256-byte-aligned byte offset |
-| `setVertexTexture`, `setFragmentTexture` | Slot and a texture for a read-only MSL `texture2d<float>` or `texture2d<half>`, or a depth texture for `depth2d<float>` |
+| `setVertexTexture`, `setFragmentTexture` | Slot and a texture matching the read-only MSL texture type, or a depth texture for `depth2d<float>` |
 | `setVertexSamplerState`, `setFragmentSamplerState` | Slot and a sampler from `metal.makeSamplerState` |
 | `drawPrimitives` | Primitive name, zero-based vertex start, vertex count, optional instance count |
 | `drawIndexedPrimitives` | Primitive name, index count, `"uint16"` or `"uint32"`, index buffer, optional byte offset (default 0), optional instance count |
 
-Primitives are `point`, `line`, `lineStrip`, `triangle`, and `triangleStrip`. Each stage has independent buffer, texture, and sampler slots 0–7. Explicit MSL buffer arguments are fixed-size, read-only, and at most 4096 bytes each. A vertex layout can fetch attributes from a larger buffer. A draw checks the bound data against Metal pipeline reflection.
+Primitives are `point`, `line`, `lineStrip`, `triangle`, and `triangleStrip`. Each stage has independent buffer, texture, and sampler slots 0–7. Inline MSL buffer arguments are fixed-size, read-only, and at most 4096 bytes each. Bind reflected resource structs using argument buffers. A vertex layout can fetch attributes from a larger buffer. A draw checks the bound data against Metal pipeline reflection.
 
 Each state allows 32 live render and compute pipelines combined, 32 live samplers, and separate 32 MiB budgets for buffers and textures. One buffer accepts up to 4 MiB. Each Lua-created target is at most 2048 × 2048. A pass allows 4096 encoder commands, 256 draws, 262144 total vertices, and 1 MiB of inline uploads. Source is limited to 65536 bytes.
+
+### Command buffers, blits, and synchronization
+
+Create an independent GPU submission with `metal.newCommandQueue():commandBuffer()`. Inside
+`command:encode(function(recording) ... end)`, existing `metal.compute` and `metal.renderInto`
+calls encode into that command alongside explicit blits. The command can record multiple scopes.
+`commit()` submits asynchronously, `status()` reports progress, and
+`waitUntilCompleted([timeoutMS])` returns true or a nil and error message. The timeout defaults
+to 1,000 ms and accepts 0 through 1,000 ms. Use `discard()` to release an unsubmitted command.
+A direct error escaping the recording callback or an error escaping an encoder invalidates the
+submission, even when the caller catches that encoder error inside the recording callback.
+
+```lua
+local queue = metal.newCommandQueue()
+local fence = metal.newFence()
+local event = metal.newSharedEvent()
+local command = queue:commandBuffer()
+
+command:encode(function(recording)
+    recording:blit(function(blit)
+        blit:fillBuffer(workBuffer, 0, 256, 0)
+        blit:updateFence(fence)
+    end)
+    recording:blit(function(blit)
+        blit:waitForFence(fence)
+        blit:copyBuffer(workBuffer, 0, destinationBuffer, 0, 256)
+    end)
+    recording:signalEvent(event, 1)
+end)
+command:commit()
+
+local consumer = metal.newCommandQueue():commandBuffer()
+consumer:encode(function(recording)
+    recording:waitForEvent(event, 1)
+    -- Compute, render, or blit work that consumes destinationBuffer goes here.
+end)
+consumer:commit()
+assert(consumer:waitUntilCompleted())
+```
+
+Both buffers in this example are GPU-writable buffers made with `metal.makeComputeBuffer`.
+A buffer used only as a source may also be made with `metal.makeBuffer`. Fill and buffer-copy
+ranges use 4-byte alignment. Blits can also copy matching-format textures with
+`copyTexture(source, destination [, sourceLocation, destinationLocation, width, height, depth])`.
+`copyBufferToTexture(buffer, texture, ...)` and `copyTextureToBuffer(texture, buffer, ...)`
+take optional `location, bufferOffset, bytesPerRow, width, height, depth, bytesPerImage` after the
+two resources. Locations use zero-based `x`, `y`, `z`, `slice`, and `level` fields. Omitted
+dimensions copy the remaining texture extent, using the source extent for texture-to-texture
+copies. Buffer offsets and strides use 256-byte alignment. The default image stride is the row
+stride multiplied by the copy height. A blit encoder expires when its callback returns.
+
+Fences order an earlier encoder and a later encoder in the same command buffer. Blit and render
+encoders expose `updateFence(fence)` and `waitForFence(fence)`. Compute dispatches accept
+`updateFence` and `waitForFence` in their options table. Shared events have a timeline
+accessible on the CPU through `signaledValue()`, `signal(value)`, and
+`waitUntilSignaled(value [, timeoutMS])`. A GPU wait can use a value already reached, a
+preceding signal in the same command, or, for Lua-owned commands, a signal in an already
+committed producer. The binding holds dependent submissions until their producer completes
+successfully so a failed producer cannot strand work on the GPU. An unknown future value or a
+value promised only by an unsubmitted command is rejected.
+
+In a live canvas callback, use `metal.frameCommandBuffer()` to encode blits and event operations
+in the same ordered frame as the existing render and compute calls. The borrowed handle expires
+with that frame, the applet ends recording with `metal.present`, and the host submits the frame.
+The context limits open Lua command queues to four, command buffer handles and in-flight owned
+submissions to sixteen each, and synchronization objects to thirty-two. Each command allows
+sixteen passes and each blit pass allows sixty-four operations.
+
+Run `lua Tests/CommandSubmission.lua` after building the standalone module to verify GPU buffer
+fills, 2D and 3D texture transfers, fence ordering, and cross-queue event synchronization.
