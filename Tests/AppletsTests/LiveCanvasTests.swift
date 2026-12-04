@@ -66,6 +66,102 @@ struct LiveCanvasTests {
         try pixels(texture, width: 1, height: 1)
     }
 
+    private func encodeFrame(
+        _ state: OpaquePointer,
+        to texture: MTLTexture,
+        waitingFor gate: MTLSharedEvent? = nil,
+        draw: () throws -> Void
+    ) throws -> MTLCommandBuffer {
+        let command = try #require(lm_begin_frame(state, texture))
+        if let gate { command.encodeWaitForEvent(gate, value: 1) }
+        do {
+            try draw()
+        } catch {
+            _ = lm_end_frame(state)
+            lm_release_frame(state, command)
+            throw error
+        }
+        let complete = lm_end_frame(state)
+        if !complete { lm_release_frame(state, command) }
+        try #require(complete)
+        return command
+    }
+
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func atlasRegionChangesOnlyInTheFrameThatUploadsIt() throws {
+        let width = 8, height = 5
+        let before = try target(width: width, height: height)
+        let after = try target(width: width, height: height)
+        let lua = try LuaState()
+        try lua.installModule("metal", open: luaopen_metal)
+        try lua.run("""
+            local source = [=[
+            #include <metal_stdlib>
+            using namespace metal;
+            vertex float4 v(uint i [[vertex_id]]) {
+                constexpr float2 p[] = {float2(-1,-1), float2(3,-1), float2(-1,3)};
+                return float4(p[i], 0, 1);
+            }
+            fragment float4 f(float4 p [[position]], texture2d<float, access::read> atlas [[texture(0)]]) {
+                return atlas.read(uint2(p.xy));
+            }
+            ]=]
+            local pipeline = metal.makeRenderPipelineState(source, "v", "f")
+            local original = {}
+            for i = 0, 39 do original[#original + 1] = string.char(i, 2*i, 3*i, 255) end
+            local atlas = metal.makeTexture(8, 5, table.concat(original))
+            function presentAtlas()
+                metal.present(pipeline, function(e)
+                    e:setFragmentTexture(0, atlas)
+                    e:drawPrimitives("triangle", 0, 3)
+                end)
+            end
+            function patch()
+                local rows = {}
+                for i = 0, 5 do rows[#rows + 1] = string.char(200+i, 100+i, 50+i, 240+i) end
+                atlas:writeRegion(2, 1, 3, 2, table.concat(rows))
+            end
+            function abortPatch()
+                patch()
+                error("discard upload")
+            end
+            """, name: "atlas frame ordering")
+
+        let gate = try #require(before.device.makeSharedEvent())
+        try lua.withNativeState { state in
+            #expect(throws: LuaError.self) {
+                try encodeFrame(state, to: before) { try lua.call("abortPatch") }
+            }
+            let first = try encodeFrame(state, to: before, waitingFor: gate) { try lua.call("presentAtlas") }
+            first.commit()
+            defer {
+                gate.signaledValue = 1
+                first.waitUntilCompleted()
+                lm_release_frame(state, first)
+            }
+            let second = try encodeFrame(state, to: after) {
+                try lua.call("patch")
+                try lua.call("presentAtlas")
+            }
+            second.commit()
+            defer { lm_release_frame(state, second) }
+            #expect(first.status != .completed)
+            gate.signaledValue = 1
+            second.waitUntilCompleted()
+            first.waitUntilCompleted()
+            try #require(first.status == .completed && second.status == .completed)
+        }
+
+        let original = (0..<UInt8(width * height)).flatMap { i -> [UInt8] in [i, 2 * i, 3 * i, 255] }
+        var patched = original
+        for i in UInt8(0)..<6 {
+            let offset = 4 * ((1 + Int(i / 3)) * width + 2 + Int(i % 3))
+            patched.replaceSubrange(offset..<offset + 4, with: [200 + i, 100 + i, 50 + i, 240 + i])
+        }
+        #expect(try pixels(before, width: width, height: height) == original)
+        #expect(try pixels(after, width: width, height: height) == patched)
+    }
+
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
     func partialWriteChangesOnlyOneCubeWhileAnEarlierFrameIsInFlight() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -108,24 +204,15 @@ struct LiveCanvasTests {
                 }
             }
 
-            func submit(
+            @MainActor func submit(
                 _ name: String,
                 to texture: MTLTexture,
                 arguments: [LuaValue] = [],
                 gated: Bool = false
             ) throws -> MTLCommandBuffer {
-                let command = try #require(lm_begin_frame(state, texture))
-                if gated { command.encodeWaitForEvent(gate, value: 1) }
-                do {
+                let command = try encodeFrame(state, to: texture, waitingFor: gated ? gate : nil) {
                     try lua.call(name, arguments)
-                } catch {
-                    _ = lm_end_frame(state)
-                    lm_release_frame(state, command)
-                    throw error
                 }
-                let complete = lm_end_frame(state)
-                if !complete { lm_release_frame(state, command) }
-                try #require(complete)
                 command.commit()
                 submitted.append(command)
                 return command

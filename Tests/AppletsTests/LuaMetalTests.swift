@@ -8,6 +8,52 @@ import Testing
 @MainActor
 struct LuaMetalTests {
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func writesTextureRegionsOffscreenAndRejectsInvalidUpdatesAtomically() throws {
+        let lua = try LuaState()
+        try lua.installModule("metal", open: luaopen_metal)
+        try lua.run("""
+            local source = [=[
+            #include <metal_stdlib>
+            using namespace metal;
+            vertex float4 v(uint i [[vertex_id]]) { return float4(0); }
+            fragment float4 f() { return float4(1); }
+            ]=]
+            local pipeline = metal.makeRenderPipelineState(source, "v", "f")
+            local image = metal.render(pipeline, 5, 3, function() end)
+            local original = image:readPixels()
+            local patch = string.char(2, 4, 8, 16, 32, 64, 128, 255)
+            image:writeRegion(3, 2, 2, 1, patch)
+            local expected = original:sub(1, -9) .. patch
+            assert(image:readPixels() == expected)
+
+            local function rejects(message, ...)
+                local ok, err = pcall(image.writeRegion, image, ...)
+                assert(not ok and tostring(err):find(message, 1, true), tostring(err))
+            end
+            rejects("bounds", -1, 0, 1, 1, "abcd")
+            rejects("bounds", 3, 2, 3, 1, string.rep("a", 12))
+            rejects("bounds", 3, 2, 1, 2, patch)
+            rejects("bounds", 0, math.maxinteger, 1, 1, "abcd")
+            rejects("dimension", 0, 0, 0, 1, "")
+            rejects("packed BGRA", 0, 0, 1, 1, "abc")
+            rejects("packed BGRA", 0, 0, 1, 1, "abcde")
+            rejects("string", 0, 0, 1, 1, 1234)
+            metal.renderInto(pipeline, image, function()
+                rejects("between Metal render passes", 0, 0, 1, 1, "abcd")
+            end)
+
+            local buffers = {}
+            local chunk = string.rep("x", 4 << 20)
+            for i = 1, 8 do buffers[i] = metal.makeBuffer(chunk) end
+            rejects("buffer limit", 0, 0, 1, 1, "abcd")
+            assert(image:readPixels() == expected)
+            buffers[8] = nil
+            image:writeRegion(0, 0, 1, 1, "abcd")
+            assert(image:readPixels() == "abcd" .. expected:sub(5))
+            """, name: "texture region bounds and staging budget")
+    }
+
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
     func writesPreserveExistingBindingsAndRespectTheBufferBudget() throws {
         let lua = try LuaState()
         try lua.installModule("metal", open: luaopen_metal)

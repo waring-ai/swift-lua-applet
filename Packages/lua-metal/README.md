@@ -36,11 +36,14 @@ Outside a live frame, `metal.render(pipeline, width, height, encode)` clears a n
 | Lua API | Behavior |
 |---|---|
 | `metal.makeTexture(width, height, bgraBytes)` | Upload exactly four bytes per pixel in B, G, R, A order, with the top row first and no row padding. Both uploaded and rendered textures can be sampled or reused as destinations. |
+| `texture:writeRegion(x, y, width, height, bgraBytes)` | Replace a rectangle in an uploaded or rendered texture. Coordinates start at (0, 0) in the top left. Supply positive dimensions and exactly four BGRA bytes per texel, row by row. Invalid arguments raise a Lua error and preserve the texture. |
 | `metal.makeSamplerState(filter, address)` | Use `"nearest"` (default) or `"linear"` filtering. Both axes use `"clampToEdge"` (default), `"repeat"`, or `"mirrorRepeat"`. Coordinates are normalized. |
 | `metal.makeRenderPipelineState(source, vertex, fragment, blend)` | The default `"replace"` overwrites destination pixels. Choose `"alpha"` for straight-alpha shader output or `"premultipliedAlpha"` for premultiplied output. Both composite source over destination. |
 | `metal.renderInto(pipeline, target, encode, loadAction)` | Draw into an existing texture and return the same userdata. The default `"load"` preserves existing pixels for blending. Use `"clear"` to start over. An error in the callback discards its unsubmitted draws. |
 
 Use separate input and output textures within a pass. A later pass may sample a completed destination. Outside a live frame, each render call waits for completion. Intermediate textures stay on the GPU.
+
+For example, `atlas:writeRegion(8, 4, 2, 1, string.char(0, 0, 255, 255, 255, 0, 0, 255))` paints a red pixel and a blue pixel side by side. Call it between render passes. Outside a live frame the copy completes before the call returns. Inside a live frame, earlier draws see the original pixels and later draws see the update. Discarding the frame also discards its uploads. Upload staging counts toward the buffer budget, with rows aligned to 256 bytes and the allocation rounded up to 4 KiB.
 
 ## Indexed meshes and depth
 
@@ -122,7 +125,7 @@ end
 
 The view requests 30 frames per second and skips ticks while its previous frame is outstanding. Lua runs on its interpreter thread. Within the callback, `render` and `renderInto` append intermediate passes to the frame. Finish with one `metal.present(pipeline, encode)` pass. The host submits the whole command buffer asynchronously and presents the drawable. A failed encoding callback discards the frame, including earlier passes. Use `readPixels` outside the frame callback.
 
-Each frame allows 16 passes including presentation. Lua-created textures have the limits below. The host supplies the final drawable at its actual pixel size. Native hosts can use `lm_begin_frame`, `lm_end_frame` and `lm_release_frame`; their lifetime and threading contract is in the [public header](Sources/LuaMetal/include/LuaMetal.h).
+Each frame allows 16 passes, including one per region upload and one for presentation. Lua-created textures have the limits below. The host supplies the final drawable at its actual pixel size. Native hosts can use `lm_begin_frame`, `lm_end_frame` and `lm_release_frame`; their lifetime and threading contract is in the [public header](Sources/LuaMetal/include/LuaMetal.h).
 
 ## Encoder methods
 

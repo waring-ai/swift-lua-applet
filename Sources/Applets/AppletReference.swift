@@ -196,6 +196,10 @@ public nonisolated enum AppletReference {
         the pass has depth. All pipelines in it must use "none", or all must use "less" or "lessEqual".
 
         Upload a tightly packed, top-row-first BGRA8 image with `metal.makeTexture(width, height, bytes)`.
+        To replace pixels in an uploaded or rendered texture, call
+        `texture:writeRegion(x, y, width, height, bgraBytes)` between render passes.
+        Use zero-based top-left coordinates, positive dimensions, and four bytes per texel with no row padding.
+        An offscreen write completes before returning. A live write takes effect for later passes in the frame.
         Bind it with `encoder:setFragmentTexture(slot, texture)` and bind a sampler with
         `encoder:setFragmentSamplerState(slot, metal.makeSamplerState("linear", "clampToEdge"))`.
         The vertex stage has matching `setVertexTexture` and `setVertexSamplerState` methods.
@@ -214,7 +218,7 @@ public nonisolated enum AppletReference {
         intermediate passes with `metal.renderInto` or `metal.render`, then draw to the surface with
         `metal.present(pipeline, function(encoder) ... end)` exactly once. All passes share one
         command buffer. Lua returns before GPU completion and the applet tree is built separately.
-        A frame supports up to 16 passes including presentation. Pixel readback requires a completed
+        A frame supports up to 16 passes including region uploads and presentation. Pixel readback requires a completed
         frame. Frame errors pause the canvas and show their message until the applet renders again.
 
         ## Metal canvas

@@ -316,8 +316,8 @@ static BufferStorage *bufferStorage(lua_State *L, int argument) {
     return luaL_checkudata(L, -1, BUFFER_STORAGE);
 }
 
-// Each version owns its budget charge and anchors the originating context.
-static BufferStorage *allocateBuffer(lua_State *L, int contextIndex, int source, size_t count) {
+// Buffer versions and texture upload staging share the context's buffer budget.
+static BufferStorage *newBufferStorage(lua_State *L, int contextIndex, size_t count) {
     Context *context = lua_touserdata(L, contextIndex);
     size_t cost = (count + 4095) & ~(size_t)4095;
     if (context->bufferBytes + cost > ResourceBudget) lua_gc(L, LUA_GCCOLLECT);
@@ -326,8 +326,23 @@ static BufferStorage *allocateBuffer(lua_State *L, int contextIndex, int source,
     luaL_setmetatable(L, BUFFER_STORAGE);
     lua_pushvalue(L, contextIndex);
     lua_setiuservalue(L, -2, 1);
-    // Lua allocation can run finalizers. Check the budget and read the current source afterwards.
+    // Lua allocation can run finalizers. Check the budget afterwards.
     if (context->bufferBytes + cost > ResourceBudget) luaL_error(L, "Metal buffer limit reached");
+    storage->handle.cost = cost;
+    storage->handle.usage = &context->bufferBytes;
+    return storage;
+}
+
+static void retainBuffer(BufferStorage *storage, id<MTLBuffer> buffer) {
+    if (buffer) {
+        storage->handle.object = CFRetain((__bridge CFTypeRef)buffer);
+        *storage->handle.usage += storage->handle.cost;
+    }
+}
+
+static BufferStorage *allocateBuffer(lua_State *L, int contextIndex, int source, size_t count) {
+    Context *context = lua_touserdata(L, contextIndex);
+    BufferStorage *storage = newBufferStorage(L, contextIndex, count);
     const void *bytes;
     if (lua_type(L, source) == LUA_TSTRING) {
         bytes = lua_tostring(L, source);
@@ -339,10 +354,7 @@ static BufferStorage *allocateBuffer(lua_State *L, int contextIndex, int source,
     @autoreleasepool {
         id<MTLBuffer> buffer = [queueFor(context).device newBufferWithBytes:bytes length:count
                                                                     options:MTLResourceStorageModeShared];
-        if (buffer) {
-            storage->handle = (MetalHandle){ CFRetain((__bridge CFTypeRef)buffer), cost, &context->bufferBytes };
-            context->bufferBytes += cost;
-        }
+        retainBuffer(storage, buffer);
     }
     if (!storage->handle.object) luaL_error(L, "Unable to allocate Metal buffer");
     return storage;
@@ -722,13 +734,33 @@ void lm_release_frame(lua_State *L, id<MTLCommandBuffer> command) {
     lua_rawsetp(L, LUA_REGISTRYINDEX, key);
 }
 
+// The table on top holds all Lua resources used by this render or blit encoder.
+static void pinFrameResources(lua_State *L, Context *context) {
+    const void *key = (__bridge const void *)context->frameCommand;
+    lua_rawgetp(L, LUA_REGISTRYINDEX, key);
+    if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        lua_newtable(L);
+        lua_pushvalue(L, -1);
+        lua_rawsetp(L, LUA_REGISTRYINDEX, key);
+    }
+    lua_pushvalue(L, -2);
+    lua_rawseti(L, -2, lua_rawlen(L, -2) + 1);
+    lua_pop(L, 1);
+}
+
+static void checkFramePass(lua_State *L, Context *context) {
+    if (context->frameFailed || context->presented) luaL_error(L, "Metal frame has already ended");
+    if (context->framePasses >= 16) luaL_error(L, "Metal frame pass limit reached");
+}
+
 // The destination userdata is on top and remains the result on success.
 static int encodePass(lua_State *L, Context *context, Pipeline *pipeline, CFTypeRef destination,
                       int callback, MTLLoadAction loadAction) {
     BOOL live = context->frameCommand != nil;
     if (live) {
-        if (context->frameFailed || context->presented) return luaL_error(L, "Metal frame has already ended");
-        if (++context->framePasses > 16) return luaL_error(L, "Metal frame pass limit reached");
+        checkFramePass(L, context);
+        context->framePasses++;
         // Even if Lua catches an encoder error, a partially encoded frame must never be submitted.
         context->frameFailed = YES;
     }
@@ -745,18 +777,7 @@ static int encodePass(lua_State *L, Context *context, Pipeline *pipeline, CFType
         lua_rawseti(L, -2, 1);
         lua_pushvalue(L, encoderIndex - 1);
         lua_rawseti(L, -2, 2);
-        const void *frameKey = (__bridge const void *)context->frameCommand;
-        if (context->framePasses == 1) {
-            // Allocate Lua storage only inside the protected script call.
-            lua_newtable(L);
-            lua_pushvalue(L, -1);
-            lua_rawsetp(L, LUA_REGISTRYINDEX, frameKey);
-        } else {
-            lua_rawgetp(L, LUA_REGISTRYINDEX, frameKey);
-        }
-        lua_pushvalue(L, -2);
-        lua_rawseti(L, -2, context->framePasses);
-        lua_pop(L, 1);
+        pinFrameResources(L, context);
     }
     lua_setiuservalue(L, -2, 1);
     lua_pushvalue(L, callback);
@@ -851,6 +872,72 @@ id<MTLTexture> lm_texture(lua_State *L, int index) {
     return handle ? (__bridge id<MTLTexture>)handle->object : nil;
 }
 
+static int writeRegion(lua_State *L) {
+    MetalHandle *target = luaL_checkudata(L, 1, TEXTURE);
+    __unsafe_unretained id<MTLTexture> texture = (__bridge id<MTLTexture>)target->object;
+    lua_Integer x = luaL_checkinteger(L, 2), y = luaL_checkinteger(L, 3);
+    NSUInteger width = dimension(L, 4), height = dimension(L, 5);
+    luaL_argcheck(L, x >= 0 && (NSUInteger)x < texture.width && width <= texture.width - (NSUInteger)x,
+                  2, "region exceeds Metal texture bounds");
+    luaL_argcheck(L, y >= 0 && (NSUInteger)y < texture.height && height <= texture.height - (NSUInteger)y,
+                  3, "region exceeds Metal texture bounds");
+    size_t row = width * 4, length;
+    luaL_checktype(L, 6, LUA_TSTRING);
+    const char *pixels = lua_tolstring(L, 6, &length);
+    luaL_argcheck(L, length == row * height, 6, "expected width * height * 4 tightly packed BGRA bytes");
+
+    lua_getiuservalue(L, 1, 1);
+    Context *context = luaL_checkudata(L, -1, CONTEXT);
+    if (context->rendering) return luaL_error(L, "writeRegion must be called between Metal render passes");
+    BOOL live = context->frameCommand != nil;
+    if (live) checkFramePass(L, context);
+
+    size_t stride = (row + 255) & ~(size_t)255;
+    BufferStorage *storage = newBufferStorage(L, lua_gettop(L), stride * height);
+    @autoreleasepool {
+        id<MTLBuffer> staging = [texture.device newBufferWithLength:stride * height options:MTLResourceStorageModeShared];
+        retainBuffer(storage, staging);
+    }
+    if (!storage->handle.object) return luaL_error(L, "Unable to allocate Metal texture upload buffer");
+    __unsafe_unretained id<MTLBuffer> staging = (__bridge id<MTLBuffer>)storage->handle.object;
+    for (NSUInteger i = 0; i < height; i++)
+        memcpy((char *)staging.contents + i * stride, pixels + i * row, row);
+
+    if (live) {
+        lua_createtable(L, 2, 0);
+        lua_pushvalue(L, 1);
+        lua_rawseti(L, -2, 1);
+        lua_pushvalue(L, -2); // Staging storage.
+        lua_rawseti(L, -2, 2);
+        // Staging allocation can run Lua finalizers. Recheck before reserving the pass.
+        checkFramePass(L, context);
+        context->framePasses++;
+        context->frameFailed = YES;
+        pinFrameResources(L, context);
+    }
+    BOOL copied = NO;
+    @autoreleasepool {
+        id<MTLCommandBuffer> command = live ? context->frameCommand : [queueFor(context) commandBuffer];
+        id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+        if (blit) {
+            [blit copyFromBuffer:staging sourceOffset:0 sourceBytesPerRow:stride sourceBytesPerImage:stride * height
+                      sourceSize:MTLSizeMake(width, height, 1) toTexture:texture destinationSlice:0 destinationLevel:0
+               destinationOrigin:MTLOriginMake(x, y, 0)];
+            [blit endEncoding];
+            if (live) {
+                context->frameFailed = NO;
+                copied = YES;
+            } else {
+                [command commit];
+                [command waitUntilCompleted];
+                copied = command.status == MTLCommandBufferStatusCompleted;
+            }
+        }
+    }
+    if (!copied) return luaL_error(L, "Metal texture upload failed");
+    return 0;
+}
+
 // Copy through a shared staging buffer so private and discrete-GPU textures also work.
 static int readPixels(lua_State *L) {
     MetalHandle *handle = luaL_checkudata(L, 1, TEXTURE);
@@ -918,6 +1005,8 @@ int luaopen_metal(lua_State *L) {
     lua_newtable(L);
     lua_pushcfunction(L, readPixels);
     lua_setfield(L, -2, "readPixels");
+    lua_pushcfunction(L, writeRegion);
+    lua_setfield(L, -2, "writeRegion");
     lua_setfield(L, -2, "__index");
     lua_pop(L, 1);
     metatable(L, ENCODER, NULL);
