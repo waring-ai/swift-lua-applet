@@ -315,6 +315,24 @@ static void pinResource(lua_State *L, int argument) {
     lua_pop(L, 1);
 }
 
+static void usePipeline(Encoding *scope, Pipeline *pipeline) {
+    [scope->encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)pipeline->handle.object];
+    if (pipeline->depthState)
+        [scope->encoder setDepthStencilState:(__bridge id<MTLDepthStencilState>)pipeline->depthState];
+    scope->pipeline = pipeline;
+}
+
+static int setRenderPipelineState(lua_State *L) {
+    Encoding *scope = active(L);
+    Pipeline *pipeline = luaL_checkudata(L, 2, PIPELINE);
+    // Color format and sample count are fixed. Depth is the only varying attachment format.
+    if ((pipeline->depthState != NULL) != (scope->pipeline->depthState != NULL))
+        return luaL_argerror(L, 2, "pipeline depth attachment must match the render pass");
+    pinResource(L, 2);
+    usePipeline(scope, pipeline);
+    return 0;
+}
+
 static int setBuffer(lua_State *L, BOOL vertex) {
     Encoding *scope = active(L);
     lua_Integer slot = luaL_checkinteger(L, 2);
@@ -638,11 +656,9 @@ static int encodePass(lua_State *L, Context *context, Pipeline *pipeline, CFType
         id<MTLRenderCommandEncoder> encoder = [command renderCommandEncoderWithDescriptor:pass];
         if (!encoder) strlcpy(failure, "Unable to allocate Metal render target", sizeof(failure));
         else {
-            [encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)pipeline->handle.object];
-            if (depth) [encoder setDepthStencilState:(__bridge id<MTLDepthStencilState>)pipeline->depthState];
             scope->target = destination;
-            scope->pipeline = pipeline;
             scope->encoder = encoder;
+            usePipeline(scope, pipeline);
             context->rendering = YES;
             int status = lua_pcall(L, 1, 0, 0);
             context->rendering = NO;
@@ -772,6 +788,7 @@ int luaopen_metal(lua_State *L) {
     metatable(L, ENCODER, NULL);
     luaL_getmetatable(L, ENCODER);
     const luaL_Reg methods[] = {
+        {"setRenderPipelineState", setRenderPipelineState},
         {"setVertexTexture", setVertexTexture}, {"setFragmentTexture", setFragmentTexture},
         {"setVertexSamplerState", setVertexSampler}, {"setFragmentSamplerState", setFragmentSampler},
         {"setVertexBuffer", setVertexBuffer}, {"setFragmentBuffer", setFragmentBuffer},

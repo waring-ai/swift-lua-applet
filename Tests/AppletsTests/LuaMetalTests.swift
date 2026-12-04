@@ -138,17 +138,18 @@ struct LuaMetalTests {
                 local ok, err = pcall(fn)
                 assert(not ok and tostring(err):find(expected, 1, true), tostring(err))
             end
-            local function renderCubes(p, reverse)
-                return metal.render(p, 64, 64, function(e) drawCubes(e, 64, 64, reverse) end):readPixels()
+            local function renderCubes(shaders, reverse)
+                local first = reverse and shaders.stripes or shaders.checker
+                return metal.render(first, 64, 64, function(e) drawCubes(e, 64, 64, reverse, shaders) end):readPixels()
             end
-            local flat = metal.makeRenderPipelineState(source, "project", "surface", {vertexLayout = layout})
+            local flat = makeMaterials("none")
             assert(renderCubes(flat, true) ~= renderCubes(flat, false))
-            assert(renderCubes(pipeline, true) == renderCubes(pipeline, false))
+            assert(renderCubes(materials, true) == renderCubes(materials, false))
             rejects("stride", function()
-                metal.makeRenderPipelineState(source, "project", "surface", {vertexLayout = {stride = -4}})
+                metal.makeRenderPipelineState(source, "project", "checkerboard", {vertexLayout = {stride = -4}})
             end)
             rejects("attribute", function()
-                metal.makeRenderPipelineState(source, "project", "surface", {
+                metal.makeRenderPipelineState(source, "project", "checkerboard", {
                     vertexLayout = { stride = 4, attributes = {{format = "float3"}} }
                 })
             end)
@@ -166,6 +167,8 @@ struct LuaMetalTests {
             local points = metal.makeBuffer(string.pack("ffffff", -1, -1, 3, -1, -1, 3))
             local wide = metal.makeBuffer(string.pack("<I4I4I4I4I4", 77, 2, 0, 1, 99))
             local short = metal.makeBuffer(string.pack("<I2I2I2I2", 99, 2, 0, 1))
+            local coral = string.pack("ffff", 0.95, 0.3, 0.2, 1)
+            local teal = string.pack("ffff", 0.15, 0.8, 0.85, 1)
             local function paint(e, tint)
                 e:setFragmentBytes(0, tint)
                 e:setVertexBuffer(2, points)
@@ -208,6 +211,66 @@ struct LuaMetalTests {
         await session.reload()
         #expect(session.problem == nil)
         #expect(session.tree?.canvasImage?.width == 4)
+    }
+
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func switchingPipelinesUpdatesDepthComparisonAndValidatesNewBindings() async throws {
+        let folder = try TemporaryFolder()
+        let url = try folder.write("""
+            local source = [=[
+            #include <metal_stdlib>
+            using namespace metal;
+            vertex float4 fullscreen(uint i [[vertex_id]]) {
+                constexpr float2 p[] = {float2(-1,-1), float2(3,-1), float2(-1,3)};
+                return float4(p[i], 0.5, 1);
+            }
+            struct Vertex { float2 p [[attribute(0)]]; };
+            vertex float4 mesh(Vertex in [[stage_in]]) { return float4(in.p, 0.5, 1); }
+            fragment float4 red() { return float4(1, 0, 0, 1); }
+            fragment float4 tinted(constant float4& tint [[buffer(3)]]) { return tint; }
+            ]=]
+            local strict = metal.makeRenderPipelineState(source, "fullscreen", "red", {depth = "less"})
+            local equal = metal.makeRenderPipelineState(source, "mesh", "tinted", {
+                depth = "lessEqual", vertexLayout = {slot = 2, stride = 8, attributes = {{format = "float2"}}}
+            })
+            local flat = metal.makeRenderPipelineState(source, "fullscreen", "red")
+            local function rejects(message, fn)
+                local ok, err = pcall(fn)
+                assert(not ok and tostring(err):find(message, 1, true), tostring(err))
+            end
+            local saved
+            local image = metal.render(strict, 2, 2, function(e)
+                saved = e
+                local function draw() e:drawPrimitives("triangle", 0, 3) end
+                rejects("depth attachment", function() e:setRenderPipelineState(flat) end)
+                draw()
+                e:setRenderPipelineState(equal)
+                e:setVertexBytes(2, string.pack("ff", -1, -1))
+                rejects("shader buffer at slot 3", draw)
+                e:setFragmentBytes(3, string.pack("ffff", 0, 1, 0, 1))
+                rejects("vertex index", draw)
+                e:setVertexBytes(2, string.pack("ffffff", -1, -1, 3, -1, -1, 3))
+                draw() -- Equal depth overwrites red with green.
+                e:setRenderPipelineState(strict)
+                draw() -- Strict comparison preserves green.
+            end)
+            rejects("encoder has ended", function() saved:setRenderPipelineState(strict) end)
+            local green = string.rep(string.char(0, 255, 0, 255), 4)
+            assert(image:readPixels() == green)
+            rejects("depth attachment", function()
+                metal.renderInto(flat, image, function(e)
+                    e:drawPrimitives("triangle", 0, 3)
+                    e:setRenderPipelineState(strict)
+                end)
+            end)
+            assert(image:readPixels() == green)
+            function render() return ui.canvas{texture = image} end
+            """, to: "Applets/Main.lua")
+        let session = AppletSession(script: url, files: folder.url)
+        defer { session.stop() }
+        await session.reload()
+        try #require(session.problem == nil, "\(session.problem?.message ?? "")")
+        #expect(session.tree?.canvasImage?.width == 2)
     }
 
     @Test

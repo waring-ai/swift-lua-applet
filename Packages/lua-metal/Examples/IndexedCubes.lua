@@ -1,4 +1,4 @@
--- Two intersecting cubes share one mesh. Each second their submission order reverses.
+-- Two materials share one mesh and depth attachment. Each second their draw order reverses.
 local source = [=[
 #include <metal_stdlib>
 using namespace metal;
@@ -24,16 +24,27 @@ vertex Raster project(Vertex in [[stage_in]], constant float4& pose [[buffer(1)]
     float shade = 0.53 + 0.47 * saturate(dot(n, normalize(float3(-0.4, 0.9, -0.65))));
     return {float4((p.x + pose.x) * pose.z, y * pose.w, 0.5 + 0.45 * z, 1), in.uv, shade};
 }
-fragment float4 surface(Raster in [[stage_in]], texture2d<float> image [[texture(0)]],
-                        sampler filtering [[sampler(0)]], constant float4& tint [[buffer(0)]]) {
-    return float4(tint.rgb * in.shade, tint.a) * image.sample(filtering, in.uv);
+fragment float4 checkerboard(Raster in [[stage_in]], texture2d<float> image [[texture(0)]],
+                             sampler filtering [[sampler(0)]]) {
+    return float4(float3(0.95, 0.3, 0.2) * in.shade, 1) * image.sample(filtering, in.uv);
+}
+fragment float4 stripes(Raster in [[stage_in]]) {
+    float band = fract((in.uv.x + in.uv.y) * 3) < 0.5 ? 0.65 : 1.0;
+    return float4(float3(0.15, 0.8, 0.85) * band * in.shade, 1);
 }
 ]=]
 
 local layout = {stride = 32, attributes = {
     {format = "float3", offset = 0}, {format = "float2", offset = 12}, {format = "float3", offset = 20}
 }}
-local pipeline = metal.makeRenderPipelineState(source, "project", "surface", {vertexLayout = layout, depth = "less"})
+local function makeMaterials(depth)
+    local options = {vertexLayout = layout, depth = depth}
+    return {
+        checker = metal.makeRenderPipelineState(source, "project", "checkerboard", options),
+        stripes = metal.makeRenderPipelineState(source, "project", "stripes", options)
+    }
+end
+local materials = makeMaterials("less")
 local corners = {
     {-1,-1,-1}, {1,-1,-1}, {1,1,-1}, {-1,1,-1},
     {-1,-1, 1}, {1,-1, 1}, {1,1, 1}, {-1,1, 1}
@@ -57,31 +68,31 @@ local elements = metal.makeBuffer(table.concat(indices))
 local white, gray = string.char(255,255,255,255), string.char(156,156,156,255)
 local checker = metal.makeTexture(2, 2, white .. gray .. gray .. white)
 local sampler = metal.makeSamplerState("nearest")
-local coral = string.pack("ffff", 0.95, 0.3, 0.2, 1)
-local teal = string.pack("ffff", 0.15, 0.8, 0.85, 1)
 
-local function drawCubes(encoder, width, height, reverse)
+local function drawCubes(encoder, width, height, reverse, shaders)
     encoder:setVertexBuffer(0, mesh)
     encoder:setFragmentTexture(0, checker)
     encoder:setFragmentSamplerState(0, sampler)
-    local function cube(x, angle, tint)
+    local function cube(x, angle)
         encoder:setVertexBytes(1, string.pack("ffff", x, angle, math.min(1, height/width), math.min(1, width/height)))
-        encoder:setFragmentBytes(0, tint)
         encoder:drawIndexedPrimitives("triangle", 36, "uint16", elements)
     end
     if reverse then
-        cube(0.25, -0.56, teal)
-        cube(-0.25, 0.42, coral)
+        cube(0.25, -0.56)
+        encoder:setRenderPipelineState(shaders.checker)
+        cube(-0.25, 0.42)
     else
-        cube(-0.25, 0.42, coral)
-        cube(0.25, -0.56, teal)
+        cube(-0.25, 0.42)
+        encoder:setRenderPipelineState(shaders.stripes)
+        cube(0.25, -0.56)
     end
 end
 
 function render()
     return ui.canvas{ id = "cubes", height = 240, on_frame = function(frame)
-        metal.present(pipeline, function(encoder)
-            drawCubes(encoder, frame.width, frame.height, math.floor(frame.elapsed) % 2 == 1)
+        local reverse = math.floor(frame.elapsed) % 2 == 1
+        metal.present(reverse and materials.stripes or materials.checker, function(encoder)
+            drawCubes(encoder, frame.width, frame.height, reverse, materials)
         end)
     end }
 end

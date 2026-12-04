@@ -183,6 +183,9 @@ public nonisolated enum AppletReference {
         Use uint16 or uint32 indices. The optional offset defaults to zero and must align to the index size.
         Depth modes "less" and "lessEqual" enable depth writes. Each pass starts with depth 1.0.
         Draw objects that occlude one another in a single pass. Depth defaults to "none".
+        Call `encoder:setRenderPipelineState(otherPipeline)` between draws to change shaders while
+        keeping the current bindings and depth contents. The initial pipeline determines whether
+        the pass has depth. All pipelines in it must use "none", or all must use "less" or "lessEqual".
 
         Upload a tightly packed, top-row-first BGRA8 image with `metal.makeTexture(width, height, bytes)`.
         Bind it with `encoder:setFragmentTexture(slot, texture)` and bind a sampler with

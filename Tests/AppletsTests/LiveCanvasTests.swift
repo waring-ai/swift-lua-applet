@@ -66,7 +66,7 @@ struct LiveCanvasTests {
     }
 
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
-    func indexedCubesKeepTheirVisibleFacesWhenDrawOrderReverses() async throws {
+    func cubesWithDifferentShadersKeepTheirVisibleFacesWhenDrawOrderReverses() async throws {
         let session = try await loadExample(name: "IndexedCubes")
         defer { session.stop() }
         let texture = try target(width: 96, height: 96)
@@ -93,7 +93,7 @@ struct LiveCanvasTests {
             if red > blue { coral.insert(red) }
             if blue > red { teal.insert(blue) }
         }
-        // Each cube contributes both checkerboard shades as well as face lighting.
+        // Check that both the coral checkerboard and the teal stripes contribute shaded faces.
         #expect(coral.count > 3)
         #expect(teal.count > 3)
     }

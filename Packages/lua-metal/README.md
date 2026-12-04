@@ -44,7 +44,7 @@ Use separate input and output textures within a pass. A later pass may sample a 
 
 ## Indexed meshes and depth
 
-[IndexedCubes.lua](Examples/IndexedCubes.lua) draws two intersecting textured cubes from one vertex buffer and one index buffer. The applet reverses their submission order every second. Depth testing keeps the same faces visible.
+[IndexedCubes.lua](Examples/IndexedCubes.lua) draws two intersecting cubes from one vertex buffer and one index buffer. One fragment shader samples a coral checkerboard and another draws teal stripes. The applet reverses their submission order every second. Both draws share depth, so the same faces stay visible.
 
 ```lua
 local pipeline = metal.makeRenderPipelineState(shader, "project", "surface", {
@@ -65,6 +65,8 @@ The fourth pipeline argument accepts an options table with optional `blend`, `de
 Index buffers are ordinary immutable `metal.makeBuffer` objects. Pack zero-based indices with `string.pack("<I2", index)` or `string.pack("<I4", index)`. Each indexed draw takes 1–65535 indices. The optional byte offset must align to the index size. The module checks the selected index range and, for declared vertex layouts, checks that every referenced vertex fits the bound stream. Indexed and non-indexed draws share a pass budget.
 
 Depth defaults to `"none"`. With `"less"` or `"lessEqual"`, passing fragments write depth to a private Depth32Float attachment sized to the color target. Each pass clears depth to 1.0, including `renderInto(..., "load")`, which loads color. Submit objects that should occlude each other in the same pass. Depth storage counts toward the texture budget for both live and offscreen rendering.
+
+Call `encoder:setRenderPipelineState(otherPipeline)` between draws in `render`, `renderInto`, or `present`. The switch preserves color, depth, and bound resources. Each draw checks the current bindings against its pipeline’s shader arguments and vertex layout. The first pipeline determines whether the pass has a depth attachment. Within a depth-tested pass you can switch between `"less"` and `"lessEqual"`. In a color-only pass every pipeline must use `"none"`. An incompatible switch raises a Lua error and leaves the previous pipeline active.
 
 ## Live applet frames
 
@@ -89,6 +91,7 @@ Each frame allows 16 passes including presentation. Lua-created textures have th
 
 | Encoder method | Arguments |
 |---|---|
+| `setRenderPipelineState` | A pipeline with the same depth attachment format as the initial pipeline |
 | `setVertexBytes`, `setFragmentBytes` | Zero-based slot and a packed binary string of 1–4096 bytes |
 | `setVertexBuffer`, `setFragmentBuffer` | Slot, buffer created by `metal.makeBuffer(bytes)`, optional 256-byte-aligned byte offset |
 | `setVertexTexture`, `setFragmentTexture` | Slot and a texture for a read-only MSL `texture2d<float>` or `texture2d<half>` |
