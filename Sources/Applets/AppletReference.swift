@@ -192,6 +192,13 @@ public nonisolated enum AppletReference {
         A new handle starts at zero instances. Each draw reserves vertexCount * maxInstances vertices.
         Each update uses one pass and is discarded along with an unsubmitted live frame.
 
+        Check `metal.supportsMeshShaders()` before using a mesh pipeline. Build one with
+        `metal.makeMeshPipelineState(source, meshName, fragmentName, {depth = "less"})`.
+        Bind geometry inputs with setMeshBytes, setMeshBuffer, setMeshTexture, and setMeshSamplerState.
+        Use `encoder:drawMeshThreadgroups(groupCount, threadsPerGroup)` in render, renderInto, or present.
+        Each group runs the mesh function directly and reserves 1536 vertex references from the shared pass budget.
+        The shader can emit zero primitives for a culled patch. Compatible pipelines can share a depth-tested pass.
+
         For a 2D simulation call `metal.compute2D(kernel, width, height, buffers, textures)` with
         at most 262144 total threads. Buffers and textures use separate zero-based slots 0–7.
         Create outputs with `metal.makeComputeTexture(width, height, "rg16Float", bytes)` for pairs of

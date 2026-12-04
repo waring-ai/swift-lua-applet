@@ -23,9 +23,9 @@ typedef struct {
 typedef struct {
     MetalHandle handle;
     ColorLayout colors;
-    StageBindings vertex, fragment;
+    StageBindings geometry, fragment;
     CFTypeRef depthState;
-    BOOL depthOnly;
+    BOOL depthOnly, mesh;
     NSUInteger vertexSlot, vertexStride, instanceSlot, instanceStride;
 } Pipeline;
 
@@ -35,7 +35,7 @@ typedef struct {
     Pipeline *pipeline;
     Context *context;
     NSUInteger commands;
-    StageBindings vertex, fragment;
+    StageBindings vertex, mesh, fragment;
     NSUInteger draws, vertices, uploadedBytes;
 } Encoding;
 
@@ -208,7 +208,21 @@ static NSUInteger attachmentCount(lua_State *L, int index) {
     return count;
 }
 
-static int makePipeline(lua_State *L, BOOL depthOnly) {
+static BOOL deviceSupportsMesh(id<MTLDevice> device) {
+    return [device supportsFamily:MTLGPUFamilyMetal3] || [device supportsFamily:MTLGPUFamilyApple7];
+}
+
+static int supportsMesh(lua_State *L) {
+    Context *context = lua_touserdata(L, lua_upvalueindex(1));
+    lua_pushboolean(L, deviceSupportsMesh(queueFor(context).device));
+    return 1;
+}
+
+typedef enum { VertexPipeline, DepthPipeline, MeshPipeline } PipelineKind;
+
+static int makePipeline(lua_State *L, PipelineKind kind) {
+    BOOL depthOnly = kind == DepthPipeline;
+    BOOL mesh = kind == MeshPipeline;
     Context *context = lua_touserdata(L, lua_upvalueindex(1));
     size_t length;
     const char *bytes = luaL_checklstring(L, 1, &length);
@@ -252,10 +266,13 @@ static int makePipeline(lua_State *L, BOOL depthOnly) {
     } else {
         blend = luaL_checkoption(L, options, "replace", blends);
     }
+    if (mesh && (layout.count || instances.count)) return luaL_error(L, "mesh pipelines generate their own vertices");
+    if (mesh && !deviceSupportsMesh(queueFor(context).device)) return luaL_error(L, "Metal mesh shaders are unavailable");
     checkPipelineBudget(L, context);
     char failure[2048] = {0};
     Pipeline *pipeline = newHandle(L, PIPELINE, sizeof(Pipeline));
     pipeline->depthOnly = depthOnly;
+    pipeline->mesh = mesh;
     pipeline->colors = colors;
     @autoreleasepool {
         id<MTLDevice> device = queueFor(context).device;
@@ -266,10 +283,16 @@ static int makePipeline(lua_State *L, BOOL depthOnly) {
             strlcpy(failure, "Metal unavailable or shader source/name is invalid UTF-8", sizeof(failure));
         } else {
             NSError *error = nil;
-            id<MTLLibrary> library = [device newLibraryWithSource:source options:nil error:&error];
-            MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
-            desc.vertexFunction = [library newFunctionWithName:vertexName];
-            if (!depthOnly) desc.fragmentFunction = [library newFunctionWithName:fragmentName];
+            MTLCompileOptions *compileOptions = nil;
+            if (mesh) {
+                compileOptions = [MTLCompileOptions new];
+                compileOptions.languageVersion = MTLLanguageVersion3_0;
+            }
+            id<MTLLibrary> library = [device newLibraryWithSource:source options:compileOptions error:&error];
+            id<MTLFunction> geometry = [library newFunctionWithName:vertexName];
+            id<MTLFunction> fragmentFunction = depthOnly ? nil : [library newFunctionWithName:fragmentName];
+            MTLRenderPipelineDescriptor *desc = mesh ? nil : [MTLRenderPipelineDescriptor new];
+            MTLMeshRenderPipelineDescriptor *meshDesc = mesh ? [MTLMeshRenderPipelineDescriptor new] : nil;
             if (layout.count || instances.count) {
                 MTLVertexDescriptor *vertices = [MTLVertexDescriptor vertexDescriptor];
                 setLayout(vertices, &layout, 0, MTLVertexStepFunctionPerVertex);
@@ -283,13 +306,14 @@ static int makePipeline(lua_State *L, BOOL depthOnly) {
             id<MTLDepthStencilState> depthState = nil;
             if (depth) {
                 desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+                meshDesc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
                 MTLDepthStencilDescriptor *settings = [MTLDepthStencilDescriptor new];
                 settings.depthCompareFunction = depth == 1 ? MTLCompareFunctionLess : MTLCompareFunctionLessEqual;
                 settings.depthWriteEnabled = YES;
                 depthState = [device newDepthStencilStateWithDescriptor:settings];
             }
             for (NSUInteger i = 0; i < colors.count; i++) {
-                MTLRenderPipelineColorAttachmentDescriptor *color = desc.colorAttachments[i];
+                MTLRenderPipelineColorAttachmentDescriptor *color = mesh ? meshDesc.colorAttachments[i] : desc.colorAttachments[i];
                 color.pixelFormat = colors.formats[i];
                 if (!blend) continue;
                 color.blendingEnabled = YES;
@@ -300,14 +324,23 @@ static int makePipeline(lua_State *L, BOOL depthOnly) {
             }
             MTLRenderPipelineReflection *reflection = nil;
             id<MTLRenderPipelineState> state = nil;
-            if (desc.vertexFunction && desc.vertexFunction.functionType == MTLFunctionTypeVertex &&
-                (depthOnly || (desc.fragmentFunction && desc.fragmentFunction.functionType == MTLFunctionTypeFragment))) {
-                state = [device newRenderPipelineStateWithDescriptor:desc options:MTLPipelineOptionBindingInfo
-                                                          reflection:&reflection error:&error];
+            if (geometry && geometry.functionType == (mesh ? MTLFunctionTypeMesh : MTLFunctionTypeVertex) &&
+                (depthOnly || (fragmentFunction && fragmentFunction.functionType == MTLFunctionTypeFragment))) {
+                if (mesh) {
+                    meshDesc.meshFunction = geometry;
+                    meshDesc.fragmentFunction = fragmentFunction;
+                    state = [device newRenderPipelineStateWithMeshDescriptor:meshDesc options:MTLPipelineOptionBindingInfo
+                                                                  reflection:&reflection error:&error];
+                } else {
+                    desc.vertexFunction = geometry;
+                    desc.fragmentFunction = fragmentFunction;
+                    state = [device newRenderPipelineStateWithDescriptor:desc options:MTLPipelineOptionBindingInfo
+                                                              reflection:&reflection error:&error];
+                }
             }
             if (!state) strlcpy(failure, error.localizedDescription.UTF8String ?: "Invalid Metal entry points", sizeof(failure));
             else if (depth && !depthState) strlcpy(failure, "Unable to allocate Metal depth state", sizeof(failure));
-            else if (!reflection || !bindings(reflection.vertexBindings, &pipeline->vertex) ||
+            else if (!reflection || !bindings(mesh ? reflection.meshBindings : reflection.vertexBindings, &pipeline->geometry) ||
                      !bindings(reflection.fragmentBindings, &pipeline->fragment)) {
                 strlcpy(failure, "Shaders accept fixed-size read-only buffers, 2D texture inputs and samplers at slots 0 through 7", sizeof(failure));
             } else {
@@ -320,8 +353,10 @@ static int makePipeline(lua_State *L, BOOL depthOnly) {
     return pipeline->handle.object ? 1 : luaL_error(L, "%s", failure);
 }
 
-static int makeRenderPipeline(lua_State *L) { return makePipeline(L, NO); }
-static int makeDepthPipeline(lua_State *L) { return makePipeline(L, YES); }
+static int makeRenderPipeline(lua_State *L) { return makePipeline(L, VertexPipeline); }
+static int makeDepthPipeline(lua_State *L) { return makePipeline(L, DepthPipeline); }
+
+static int makeMeshPipeline(lua_State *L) { return makePipeline(L, MeshPipeline); }
 
 static Encoding *active(lua_State *L) {
     Encoding *scope = luaL_checkudata(L, 1, ENCODER);
@@ -330,8 +365,21 @@ static Encoding *active(lua_State *L) {
     return scope;
 }
 
-static int setBytes(lua_State *L, BOOL vertex) {
+typedef enum { VertexStage, MeshStage, FragmentStage } ShaderStage;
+
+static StageBindings *stageBindings(Encoding *scope, ShaderStage stage) {
+    if (stage == FragmentStage) return &scope->fragment;
+    return stage == MeshStage ? &scope->mesh : &scope->vertex;
+}
+
+static void checkStage(lua_State *L, Encoding *scope, ShaderStage stage) {
+    if (stage != FragmentStage && (stage == MeshStage) != scope->pipeline->mesh)
+        luaL_error(L, "binding stage must match the active geometry pipeline");
+}
+
+static int setBytes(lua_State *L, ShaderStage stage) {
     Encoding *scope = active(L);
+    checkStage(L, scope, stage);
     lua_Integer slot = luaL_checkinteger(L, 2);
     size_t count;
     const char *bytes = luaL_checklstring(L, 3, &count);
@@ -339,13 +387,10 @@ static int setBytes(lua_State *L, BOOL vertex) {
     luaL_argcheck(L, count && count <= MaxBytes, 3, "expected 1 through 4096 packed bytes");
     if (scope->uploadedBytes + count > (1 << 20)) return luaL_error(L, "Metal pass upload limit reached");
     scope->uploadedBytes += count;
-    if (vertex) {
-        [scope->encoder setVertexBytes:bytes length:count atIndex:slot];
-        scope->vertex.buffers[slot] = count;
-    } else {
-        [scope->encoder setFragmentBytes:bytes length:count atIndex:slot];
-        scope->fragment.buffers[slot] = count;
-    }
+    if (stage == VertexStage) [scope->encoder setVertexBytes:bytes length:count atIndex:slot];
+    else if (stage == MeshStage) [scope->encoder setMeshBytes:bytes length:count atIndex:slot];
+    else [scope->encoder setFragmentBytes:bytes length:count atIndex:slot];
+    stageBindings(scope, stage)->buffers[slot] = count;
     return 0;
 }
 
@@ -525,32 +570,32 @@ static int setScissorRect(lua_State *L) {
     return 0;
 }
 
-static int setBuffer(lua_State *L, BOOL vertex) {
+static int setBuffer(lua_State *L, ShaderStage stage) {
     Encoding *scope = active(L);
+    checkStage(L, scope, stage);
     lua_Integer slot = luaL_checkinteger(L, 2);
     lua_Integer offset = luaL_optinteger(L, 4, 0);
     BufferStorage *storage = bufferStorage(L, 3);
-    if (storage->gpuWritable) checkResourceOwner(L, -1, scope->context);
+    if (stage == MeshStage || storage->gpuWritable) checkResourceOwner(L, -1, scope->context);
     __unsafe_unretained id<MTLBuffer> buffer = (__bridge id<MTLBuffer>)storage->handle.object;
     luaL_argcheck(L, slot >= 0 && slot < SlotCount, 2, "slot must be 0 through 7");
     luaL_argcheck(L, offset >= 0 && (NSUInteger)offset < buffer.length && offset % 256 == 0,
                   4, "offset must be inside the buffer and aligned to 256 bytes");
     pinBufferStorage(L, storage);
-    if (vertex) {
-        [scope->encoder setVertexBuffer:buffer offset:offset atIndex:slot];
-        scope->vertex.buffers[slot] = buffer.length - offset;
-    } else {
-        [scope->encoder setFragmentBuffer:buffer offset:offset atIndex:slot];
-        scope->fragment.buffers[slot] = buffer.length - offset;
-    }
+    if (stage == VertexStage) [scope->encoder setVertexBuffer:buffer offset:offset atIndex:slot];
+    else if (stage == MeshStage) [scope->encoder setMeshBuffer:buffer offset:offset atIndex:slot];
+    else [scope->encoder setFragmentBuffer:buffer offset:offset atIndex:slot];
+    stageBindings(scope, stage)->buffers[slot] = buffer.length - offset;
     return 0;
 }
 
-static int setVertexBuffer(lua_State *L) { return setBuffer(L, YES); }
-static int setFragmentBuffer(lua_State *L) { return setBuffer(L, NO); }
+static int setVertexBuffer(lua_State *L) { return setBuffer(L, VertexStage); }
+static int setMeshBuffer(lua_State *L) { return setBuffer(L, MeshStage); }
+static int setFragmentBuffer(lua_State *L) { return setBuffer(L, FragmentStage); }
 
-static int setVertexBytes(lua_State *L) { return setBytes(L, YES); }
-static int setFragmentBytes(lua_State *L) { return setBytes(L, NO); }
+static int setVertexBytes(lua_State *L) { return setBytes(L, VertexStage); }
+static int setMeshBytes(lua_State *L) { return setBytes(L, MeshStage); }
+static int setFragmentBytes(lua_State *L) { return setBytes(L, FragmentStage); }
 
 static int makeSampler(lua_State *L) {
     static const char *const filters[] = {"nearest", "linear", NULL};
@@ -580,8 +625,9 @@ static int makeSampler(lua_State *L) {
     return handle->object ? 1 : luaL_error(L, "Unable to allocate Metal sampler");
 }
 
-static int bindTexture(lua_State *L, BOOL vertex) {
+static int bindTexture(lua_State *L, ShaderStage stage) {
     Encoding *scope = active(L);
+    checkStage(L, scope, stage);
     lua_Integer slot = luaL_checkinteger(L, 2);
     MetalHandle *handle = luaL_testudata(L, 3, DEPTH);
     BOOL depth = handle != NULL;
@@ -591,39 +637,37 @@ static int bindTexture(lua_State *L, BOOL vertex) {
         luaL_argcheck(L, handle->object != scope->targets.textures[i], 3, "cannot sample the active render target");
     }
     __unsafe_unretained id<MTLTexture> texture = (__bridge id<MTLTexture>)handle->object;
-    if (depth || (texture.usage & MTLTextureUsageShaderWrite)) checkResourceOwner(L, 3, scope->context);
+    if (stage == MeshStage || depth || (texture.usage & MTLTextureUsageShaderWrite)) checkResourceOwner(L, 3, scope->context);
     pinResource(L, 3);
-    if (vertex) {
-        [scope->encoder setVertexTexture:texture atIndex:slot];
-        scope->vertex.textures[slot] = depth ? DepthTexture : ColorTexture;
-    } else {
-        [scope->encoder setFragmentTexture:texture atIndex:slot];
-        scope->fragment.textures[slot] = depth ? DepthTexture : ColorTexture;
-    }
+    if (stage == VertexStage) [scope->encoder setVertexTexture:texture atIndex:slot];
+    else if (stage == MeshStage) [scope->encoder setMeshTexture:texture atIndex:slot];
+    else [scope->encoder setFragmentTexture:texture atIndex:slot];
+    stageBindings(scope, stage)->textures[slot] = depth ? DepthTexture : ColorTexture;
     return 0;
 }
 
-static int bindSampler(lua_State *L, BOOL vertex) {
+static int bindSampler(lua_State *L, ShaderStage stage) {
     Encoding *scope = active(L);
+    checkStage(L, scope, stage);
     lua_Integer slot = luaL_checkinteger(L, 2);
     MetalHandle *handle = luaL_checkudata(L, 3, SAMPLER);
     luaL_argcheck(L, slot >= 0 && slot < SlotCount, 2, "slot must be 0 through 7");
+    if (stage == MeshStage) checkResourceOwner(L, 3, scope->context);
     pinResource(L, 3);
     id<MTLSamplerState> sampler = (__bridge id<MTLSamplerState>)handle->object;
-    if (vertex) {
-        [scope->encoder setVertexSamplerState:sampler atIndex:slot];
-        scope->vertex.samplers[slot] = YES;
-    } else {
-        [scope->encoder setFragmentSamplerState:sampler atIndex:slot];
-        scope->fragment.samplers[slot] = YES;
-    }
+    if (stage == VertexStage) [scope->encoder setVertexSamplerState:sampler atIndex:slot];
+    else if (stage == MeshStage) [scope->encoder setMeshSamplerState:sampler atIndex:slot];
+    else [scope->encoder setFragmentSamplerState:sampler atIndex:slot];
+    stageBindings(scope, stage)->samplers[slot] = YES;
     return 0;
 }
 
-static int setVertexTexture(lua_State *L) { return bindTexture(L, YES); }
-static int setFragmentTexture(lua_State *L) { return bindTexture(L, NO); }
-static int setVertexSampler(lua_State *L) { return bindSampler(L, YES); }
-static int setFragmentSampler(lua_State *L) { return bindSampler(L, NO); }
+static int setVertexTexture(lua_State *L) { return bindTexture(L, VertexStage); }
+static int setMeshTexture(lua_State *L) { return bindTexture(L, MeshStage); }
+static int setFragmentTexture(lua_State *L) { return bindTexture(L, FragmentStage); }
+static int setVertexSampler(lua_State *L) { return bindSampler(L, VertexStage); }
+static int setMeshSampler(lua_State *L) { return bindSampler(L, MeshStage); }
+static int setFragmentSampler(lua_State *L) { return bindSampler(L, FragmentStage); }
 
 static MTLPrimitiveType primitive(lua_State *L) {
     static const char *const modes[] = {"point", "line", "lineStrip", "triangle", "triangleStrip", NULL};
@@ -642,19 +686,20 @@ static void validateDraw(lua_State *L, Encoding *scope, NSUInteger count, NSUInt
     if (scope->draws >= 256 || instances > (PassVertexLimit - scope->vertices) / count)
         luaL_error(L, "Metal draw limit reached");
     Pipeline *pipeline = scope->pipeline;
-    if (pipeline->instanceStride && instances > scope->vertex.buffers[pipeline->instanceSlot] / pipeline->instanceStride)
+    StageBindings *geometry = pipeline->mesh ? &scope->mesh : &scope->vertex;
+    if (pipeline->instanceStride && instances > geometry->buffers[pipeline->instanceSlot] / pipeline->instanceStride)
         luaL_error(L, "instance count exceeds bound instance layout data");
     for (int i = 0; i < SlotCount; i++) {
-        if (scope->vertex.buffers[i] < scope->pipeline->vertex.buffers[i] ||
+        if (geometry->buffers[i] < scope->pipeline->geometry.buffers[i] ||
             scope->fragment.buffers[i] < scope->pipeline->fragment.buffers[i])
             luaL_error(L, "missing or short Metal shader buffer at slot %d", i);
-        if ((scope->pipeline->vertex.textures[i] && !scope->vertex.textures[i]) ||
+        if ((scope->pipeline->geometry.textures[i] && !geometry->textures[i]) ||
             (scope->pipeline->fragment.textures[i] && !scope->fragment.textures[i]))
             luaL_error(L, "missing Metal shader texture at slot %d", i);
-        if ((pipeline->vertex.textures[i] && pipeline->vertex.textures[i] != scope->vertex.textures[i]) ||
+        if ((pipeline->geometry.textures[i] && pipeline->geometry.textures[i] != geometry->textures[i]) ||
             (pipeline->fragment.textures[i] && pipeline->fragment.textures[i] != scope->fragment.textures[i]))
             luaL_error(L, "Metal shader texture depth/color type mismatch at slot %d", i);
-        if ((scope->pipeline->vertex.samplers[i] && !scope->vertex.samplers[i]) ||
+        if ((scope->pipeline->geometry.samplers[i] && !geometry->samplers[i]) ||
             (scope->pipeline->fragment.samplers[i] && !scope->fragment.samplers[i]))
             luaL_error(L, "missing Metal shader sampler at slot %d", i);
     }
@@ -666,8 +711,33 @@ static void validateVertex(lua_State *L, Encoding *scope, NSUInteger last) {
         luaL_error(L, "vertex index exceeds bound vertex layout data");
 }
 
+// A Metal 3 mesh can output 512 triangles (1536 indices) or 256 unique vertices.
+// Charge the larger bound for every group, independent of the applet's shader or its chosen LOD.
+static int drawMesh(lua_State *L) {
+    Encoding *scope = active(L);
+    checkStage(L, scope, MeshStage);
+    lua_Integer groups = luaL_checkinteger(L, 2), threads = luaL_checkinteger(L, 3);
+    const NSUInteger cost = 512 * 3;
+    luaL_argcheck(L, groups > 0 && groups <= PassVertexLimit / cost, 2, "invalid mesh group count");
+    __unsafe_unretained id<MTLRenderPipelineState> state = (__bridge id<MTLRenderPipelineState>)scope->pipeline->handle.object;
+    luaL_argcheck(L, threads > 0 && (NSUInteger)threads <= state.maxTotalThreadsPerMeshThreadgroup,
+                  3, "invalid mesh threadgroup width");
+    if (@available(macOS 26.0, *)) {
+        MTLSize required = state.requiredThreadsPerMeshThreadgroup;
+        if (required.width && (required.width != (NSUInteger)threads || required.height != 1 || required.depth != 1))
+            return luaL_argerror(L, 3, "threadgroup dimensions do not match the mesh pipeline");
+    }
+    validateDraw(L, scope, cost, groups);
+    scope->draws++;
+    scope->vertices += cost * groups;
+    [scope->encoder drawMeshThreadgroups:MTLSizeMake(groups, 1, 1)
+               threadsPerObjectThreadgroup:MTLSizeMake(1, 1, 1) threadsPerMeshThreadgroup:MTLSizeMake(threads, 1, 1)];
+    return 0;
+}
+
 static int draw(lua_State *L) {
     Encoding *scope = active(L);
+    checkStage(L, scope, VertexStage);
     MTLPrimitiveType mode = primitive(L);
     lua_Integer start = luaL_checkinteger(L, 3), count = luaL_checkinteger(L, 4);
     luaL_argcheck(L, start >= 0 && start <= 65535, 3, "invalid vertex start");
@@ -683,6 +753,7 @@ static int draw(lua_State *L) {
 
 static int drawIndirect(lua_State *L) {
     Encoding *scope = active(L);
+    checkStage(L, scope, VertexStage);
     MTLPrimitiveType mode = primitive(L);
     IndirectDraw *draw = luaL_checkudata(L, 3, INDIRECT_DRAW);
     lua_getiuservalue(L, 3, 1);
@@ -701,6 +772,7 @@ static int drawIndirect(lua_State *L) {
 static int drawIndexed(lua_State *L) {
     static const char *const formats[] = {"uint16", "uint32", NULL};
     Encoding *scope = active(L);
+    checkStage(L, scope, VertexStage);
     MTLPrimitiveType mode = primitive(L);
     lua_Integer count = luaL_checkinteger(L, 3);
     luaL_argcheck(L, count > 0 && count <= 65535, 3, "invalid index count");
@@ -1210,6 +1282,8 @@ int luaopen_metal(lua_State *L) {
     metatable(L, ENCODER, NULL);
     luaL_getmetatable(L, ENCODER);
     const luaL_Reg methods[] = {
+        {"setMeshBytes", setMeshBytes}, {"setMeshBuffer", setMeshBuffer},
+        {"setMeshTexture", setMeshTexture}, {"setMeshSamplerState", setMeshSampler}, {"drawMeshThreadgroups", drawMesh},
         {"setRenderPipelineState", setRenderPipelineState},
         {"setViewport", setViewport}, {"setScissorRect", setScissorRect},
         {"setVertexTexture", setVertexTexture}, {"setFragmentTexture", setFragmentTexture},
@@ -1234,6 +1308,7 @@ int luaopen_metal(lua_State *L) {
     lua_pushvalue(L, -1);
     lua_rawsetp(L, LUA_REGISTRYINDEX, &contextKey);
     const luaL_Reg functions[] = {
+        {"supportsMeshShaders", supportsMesh}, {"makeMeshPipelineState", makeMeshPipeline},
         {"makeIndirectDraw", makeIndirectDraw}, {"updateIndirectDraw", updateIndirectDraw},
         {"compute2D", compute2D}, {"makeComputeTexture", makeComputeTexture},
         {"makeComputePipelineState", makeComputePipeline}, {"compute", compute}, {"makeComputeBuffer", makeComputeBuffer},

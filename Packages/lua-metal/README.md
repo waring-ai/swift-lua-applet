@@ -202,6 +202,26 @@ end)
 
 An indirect draw uses a fixed, non-indexed vertex range and starts at instance zero. Each call reserves one draw and `vertexCount * maxInstances` vertices, even when the GPU selects zero. Bind enough mesh and instance data for the declared range and capacity. Each handle is charged to the buffer budget. The instance stream and count are independent: the culling kernel must keep its own writes inside the stream capacity.
 
+## Mesh shaders and adaptive terrain
+
+[MountainTerrain.lua](Examples/MountainTerrain.lua) flies down a mountain valley. Each mesh threadgroup covers one terrain patch and culls it against the camera. Nearby patches generate 112 triangles and distant patches generate 16. Both detail levels sample the same sixteen boundary vertices, so adjoining patches share an edge as the camera moves.
+
+```lua
+if metal.supportsMeshShaders() then
+    local pipeline = metal.makeMeshPipelineState(source, "terrain", "rock", {depth = "less"})
+    metal.present(pipeline, function(e)
+        e:setMeshBytes(0, cameraAndGrid)
+        e:drawMeshThreadgroups(patchCount, 32)
+    end)
+end
+```
+
+Supply a Metal 3.0 mesh entry point (`[[mesh]]`) and a fragment entry point. The shader receives a one-dimensional grid directly, with one threadgroup per group ID. Both draw arguments must be positive. The threadgroup width must fit the compiled pipeline. Use `metal.supportsMeshShaders()` before constructing a mesh pipeline on an unfamiliar device.
+
+Mesh pipelines work with `render`, `renderInto`, and `present`, and use the same color, depth, and blend options as vertex pipelines. Bind reflected mesh inputs with `setMeshBytes`, `setMeshBuffer`, `setMeshTexture`, and `setMeshSamplerState` (slots 0–7). Fragment bindings use the usual fragment methods. When switching between compatible vertex and mesh pipelines, each geometry stage has its own bindings.
+
+A mesh can emit up to 512 triangles per group. LuaMetal reserves 1,536 vertex references per group against the shared 262,144-vertex pass budget, including groups the shader culls. One otherwise empty pass can therefore draw up to 170 groups. Each call consumes one draw. [Metal mesh shader limits](https://developer.apple.com/videos/play/wwdc2022/10162/)
+
 ## 2D compute and writable textures
 
 [ReactionDiffusion.lua](Examples/ReactionDiffusion.lua) evolves two chemical concentrations on a 256 × 256 grid. Four Gray–Scott steps alternate between two RG16Float textures, then a fragment shader samples the result. The even step count puts each completed frame back in the same texture. Discarding an unsubmitted frame preserves the last displayed field.
