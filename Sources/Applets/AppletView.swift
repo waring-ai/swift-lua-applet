@@ -204,7 +204,13 @@ struct AppletNodeView: View {
             text
         case .canvas:
             Group {
-                if let image = node.canvasImage {
+                if node.handlers.contains("frame") {
+                    if let runtime = session.runtime {
+                        LiveCanvasSurface(session: session, canvasID: node.id, revision: session.frameRevision)
+                            .id(ObjectIdentifier(runtime))
+                            .id(node.id)
+                    }
+                } else if let image = node.canvasImage {
                     Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fit)
                 } else {
                     AppletCanvasView(node: node)

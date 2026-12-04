@@ -2,13 +2,14 @@ import Foundation
 
 /// The Lua that runs before an applet's own script: the `ui`, `fs` and `json` tables it builds with,
 /// the optional run functions registered by its host,
-/// and the two entry points the runtime calls. It lives in Lua so that handler functions never have
+/// and the entry points the runtime calls. It lives in Lua so that handler functions never have
 /// to cross into Swift: the tree handed back holds only plain values.
 nonisolated enum AppletPrelude {
     static let source = #"""
         local host = __host
         __host = nil
 
+        local frames = {}
         local handlers = {}
         local elements = {}
 
@@ -266,6 +267,10 @@ nonisolated enum AppletPrelude {
                 entry[event] = value
                 state.handlers[id] = entry
                 node.handlers[#node.handlers + 1] = event
+              elseif kind == "canvas" and key == "on_frame" then
+                if type(value) ~= "function" then error("on_frame must be a function", 0) end
+                state.frames[id] = value
+                node.handlers[#node.handlers + 1] = "frame"
               elseif kind == "canvas" and key == "texture" then
                 state.textures[id] = value
                 node.props.texture = id
@@ -317,11 +322,18 @@ nonisolated enum AppletPrelude {
         function __applet_render()
           local render = rawget(_G, "render")
           if type(render) ~= "function" then error("the script must define a global function render()", 0) end
-          local state = { count = 0, points = 0, cells = 0, elements = {}, handlers = {}, textures = {} }
+          local state = { count = 0, points = 0, cells = 0, elements = {}, handlers = {}, textures = {}, frames = {} }
           local tree = normalize(render(), "0", state)
+          frames = state.frames
           __applet_textures = state.textures
           handlers, elements = state.handlers, state.elements
           return tree
+        end
+
+        function __applet_frame(id, elapsed, width, height)
+          local draw = frames[id]
+          if draw == nil then error("live canvas no longer exists", 0) end
+          draw({elapsed = elapsed, width = width, height = height})
         end
 
         function __applet_run_finished(id)

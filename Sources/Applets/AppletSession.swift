@@ -34,7 +34,8 @@ public final class AppletSession {
     @ObservationIgnored private let runner: (any AppletRunner)?
     @ObservationIgnored private var nextRunID = 1
     @ObservationIgnored private var currentRun: (id: Int, task: Task<Void, Never>)?
-    @ObservationIgnored private var runtime: AppletRuntime?
+    private(set) var runtime: AppletRuntime?
+    private(set) var frameRevision = 0
     @ObservationIgnored private var started = false
     @ObservationIgnored private var tail: Task<Void, Never>?
     @ObservationIgnored private var refreshQueued = false
@@ -168,6 +169,21 @@ public final class AppletSession {
         }
     }
 
+    /// Runs one display callback against current controls. Only explicit script logging changes the UI on success.
+    func drawFrame(_ frame: LiveCanvasFrame, id: String, revision: Int, elapsed: Double) async -> String? {
+        guard let runtime else { return nil }
+        return await runtime.drawFrame(
+            frame, id: id, revision: revision, elapsed: elapsed, values: values, runs: runSnapshot
+        ) { step in
+            guard self.runtime === runtime else { return }
+            if !step.log.isEmpty { log = Array((log + step.log).suffix(AppletRuntime.maxLogLines)) }
+            if step.isDead {
+                problem = step.problem
+                self.runtime = nil
+            }
+        }
+    }
+
     private func readScript() -> Result<String, AppletProblem> {
         let name = scriptURL.lastPathComponent
         do {
@@ -203,6 +219,7 @@ public final class AppletSession {
         }
         if let tree = step.tree {
             self.tree = tree
+            frameRevision = step.frameRevision
             for (id, value) in step.initialValues where values[id] == nil {
                 values[id] = value
             }

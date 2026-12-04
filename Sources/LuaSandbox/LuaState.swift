@@ -62,6 +62,12 @@ public final class LuaState: @unchecked Sendable {
         guard status == KLUA_OK else { throw failure(status) }
     }
 
+    /// Calls trusted, non-raising native module code on the owning thread. The pointer is borrowed
+    /// for the closure and the module must leave the Lua stack balanced.
+    public func withNativeState<T>(_ body: (OpaquePointer) throws -> T) rethrows -> T {
+        try body(klua_native_state(state))
+    }
+
     /// Reads a field of a global table with a native module's non-raising accessor. The stack slot is borrowed
     /// for the duration of the closure. Call on the interpreter thread.
     public func withNativeField<T>(

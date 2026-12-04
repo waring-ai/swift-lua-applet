@@ -65,7 +65,7 @@ public nonisolated enum AppletReference {
         | `spacer` | | `min` |
         | `divider` | | |
         | `text` | the text | `font` (`title`, `headline`, `body`, `caption`), `size`, `weight` (`regular`, `medium`, `semibold`, `bold`), `mono`, `selectable`, `lines` |
-        | `canvas` | | `texture` or `shader`, `vertices`, `value`, `animated`, `height` (see Native Metal module and Metal canvas) |
+        | `canvas` | | `on_frame`, `texture` or `shader`, `vertices`, `value`, `animated`, `height` (see Native Metal module and Metal canvas) |
         | `image` | SF Symbol name | `size` |
         | `progress` | | `value` 0 to 1; omit for a spinner |
         | `badge` | the text | |
@@ -183,6 +183,18 @@ public nonisolated enum AppletReference {
         Use `metal.renderInto(pipeline, target, encode)` to draw over existing pixels. Pass "clear" as the
         fourth argument to clear first. A subsequent pass can sample the target as an ordinary texture.
         Within each pass, bind distinct textures for the source and destination.
+
+        ## Live Metal canvas
+
+        Return `ui.canvas{ id = "scene", height = 240, on_frame = function(frame) ... end }` for a
+        live MetalKit surface. Each callback receives `frame.elapsed` in seconds and `frame.width`
+        and `frame.height` in drawable pixels, including after a resize. The view requests 30 fps.
+        Compile pipelines and create reusable resources outside the callback. Inside it, encode any
+        intermediate passes with `metal.renderInto` or `metal.render`, then draw to the surface with
+        `metal.present(pipeline, function(encoder) ... end)` exactly once. All passes share one
+        command buffer. Lua returns before GPU completion and the applet tree is built separately.
+        A frame supports up to 16 passes including presentation. Pixel readback requires a completed
+        frame. Frame errors pause the canvas and show their message until the applet renders again.
 
         ## Metal canvas
 

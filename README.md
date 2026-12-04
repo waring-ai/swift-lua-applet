@@ -56,4 +56,4 @@ Lua's license is included in LICENSE-Lua.txt.
 
 ## Native Metal rendering
 
-Applets can upload BGRA pixels, blend into a reusable render target, sample it in a second pass, and display the result with `ui.canvas{ texture = result }`. The [two-pass example](Packages/lua-metal/Examples/TwoPass.lua) draws a filtered sprite. The [lua-metal package guide](Packages/lua-metal/README.md) includes a complete applet and instructions for loading the same module from stock Lua 5.4.
+Applets can upload BGRA pixels, blend into a reusable render target, sample it in a second pass, and display the result with `ui.canvas{ texture = result }`. For live drawing, `ui.canvas{ on_frame = draw }` supplies elapsed seconds and drawable pixel dimensions. The [two-pass example](Packages/lua-metal/Examples/TwoPass.lua) animates a filtered sprite and presents it with one GPU submission per frame. The [lua-metal package guide](Packages/lua-metal/README.md) includes a complete applet and instructions for loading the same module from stock Lua 5.4.

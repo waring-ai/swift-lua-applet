@@ -7,6 +7,7 @@ import LuaSandbox
 nonisolated struct AppletStep: Sendable {
     /// The interface `render()` described, or nil when it failed.
     var tree: AppletNode?
+    var frameRevision = 0
     /// Values for controls drawn for the first time. They never replace what a control holds.
     var initialValues: [String: AppletValue] = [:]
     /// Values the script set with `ui.set`, or by rendering a control with a new `value`.
@@ -54,6 +55,11 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
     private var kinds: [String: AppletNode.Kind] = [:]
     private var given: [String: AppletValue] = [:]
     private var rendering = false
+    private var drawingFrame = false
+    private var frameRevision = 0
+    private weak var lastLiveCommand: MTLCommandBuffer?
+    @MainActor private var framesInFlight = 0
+    @MainActor private var waitingSurfaces: [CheckedContinuation<Void, Never>] = []
     /// True while a handler or a run's `on_done` runs: the only times a script may start or stop a run.
     private var handling = false
     private var snapshot = AppletRunSnapshot()
@@ -95,9 +101,64 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         await perform { $0.finishOnThread(id, values: values, runs: runs) }
     }
 
+    /// Each surface holds at most one tick. Give simultaneous canvases turns in arrival order.
+    @MainActor
+    func drawFrame(
+        _ frame: LiveCanvasFrame,
+        id: String,
+        revision: Int,
+        elapsed: Double,
+        values: [String: AppletValue] = [:],
+        runs: AppletRunSnapshot = AppletRunSnapshot(),
+        report: (AppletStep) -> Void = { _ in }
+    ) async -> String? {
+        guard !Task.isCancelled else { return nil }
+        if framesInFlight < 3 {
+            framesInFlight += 1
+        } else {
+            await withCheckedContinuation { waitingSurfaces.append($0) }
+        }
+        defer {
+            if waitingSurfaces.isEmpty { framesInFlight -= 1 }
+            else { waitingSurfaces.removeFirst().resume() }
+        }
+        guard !Task.isCancelled else { return nil }
+        return await withTaskCancellationHandler {
+            let step = await perform { runtime in
+                guard revision == runtime.frameRevision, let lua = runtime.lua, !runtime.isCancelled else {
+                    return AppletStep()
+                }
+                runtime.begin(values, runs: runs)
+                runtime.rendering = true
+                runtime.drawingFrame = true
+                defer {
+                    runtime.rendering = false
+                    runtime.drawingFrame = false
+                }
+                do {
+                    if let command = try frame.encode(id: id, elapsed: elapsed, lua: lua, thread: runtime.thread) {
+                        runtime.lastLiveCommand = command
+                    }
+                    return AppletStep(frameRevision: revision, log: runtime.log)
+                } catch {
+                    return AppletStep(log: runtime.log, problem: runtime.problem(error, .render))
+                }
+            }
+            if step.isDead || !step.log.isEmpty { report(step) }
+            if let problem = step.problem {
+                frame.cancel()
+                return problem.message
+            }
+            guard step.frameRevision == revision, revision > 0 else { return nil }
+            return await frame.gpuError()
+        } onCancel: {
+            frame.cancel()
+        }
+    }
+
     /// Stops whatever is running and lets the interpreter go.
     func shutdown() {
-        cancel()
+        abandon()
         thread.async { [self] in
             lua = nil
             setRunning(nil)
@@ -235,6 +296,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
 
     private func renderOnThread(after failure: AppletProblem?) -> AppletStep {
         guard let lua else { return AppletStep(problem: failure, isDead: true) }
+        frameRevision += 1
         rendering = true
         defer { rendering = false }
         do {
@@ -245,6 +307,9 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                 }
                 let identity = ObjectIdentifier(texture)
                 if let image = snapshots[identity] { return image }
+                // Core Image uses its own queue. Finish earlier live writes before taking a static snapshot.
+                self.lastLiveCommand?.waitUntilCompleted()
+                self.lastLiveCommand = nil
                 // Metal addresses row zero at the top. Core Image starts at the bottom.
                 guard let input = CIImage(mtlTexture: texture, options: nil)?.oriented(.downMirrored),
                       let image = Self.imageContext.createCGImage(input, from: input.extent) else {
@@ -274,6 +339,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             self.given = given
             return AppletStep(
                 tree: tree,
+                frameRevision: frameRevision,
                 initialValues: initial,
                 writes: writes,
                 log: log,
@@ -311,6 +377,9 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             return [self.luaValue(value, for: id)]
         }
         lua.register("set", in: "__host") { [unowned self] arguments in
+            guard !self.drawingFrame else {
+                throw LuaError(kind: .host, message: "Use ui.set in a control handler or render().")
+            }
             guard let id = arguments.first?.stringValue else {
                 throw LuaError(kind: .host, message: "ui.set needs an element id")
             }
@@ -577,6 +646,12 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             try AppletChart.resolve(&node)
         }
         if kind == .canvas {
+            if node.handlers.contains("frame") {
+                guard node.props["shader"] == nil, node.props["texture"] == nil, node.children.isEmpty else {
+                    throw LuaError(kind: .host, message: "A live canvas takes on_frame and no shader, texture or children.")
+                }
+                return node
+            }
             if let texture = node.string("texture") {
                 guard node.props["shader"] == nil, node.children.isEmpty else {
                     throw LuaError(kind: .host, message: "A texture canvas takes one texture and no children.")

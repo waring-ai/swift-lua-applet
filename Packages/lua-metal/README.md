@@ -1,6 +1,6 @@
 # lua-metal
 
-A native Lua 5.4 module for offscreen rendering on macOS 15 and later. It uses the system Metal device. Pipelines, buffers, textures, samplers, and render encoders are Lua userdata.
+A native Lua 5.4 module for offscreen and host-driven live rendering on macOS 15 and later. It uses the system Metal device. Pipelines, buffers, textures, samplers, and render encoders are Lua userdata.
 
 For a standard Lua 5.4 interpreter, run `make` in this directory, then run `local metal = require("metal")` from that directory. Swift and Objective-C hosts can link the SwiftPM product `LuaMetal` and register `luaopen_metal` with their own Lua 5.4 state. The private headers match stock Lua 5.4.8 with its default number types. The host supplies the interpreter. Applets already have a global `metal` module.
 
@@ -27,11 +27,11 @@ function render()
 end
 ```
 
-`metal.render(pipeline, width, height, encode)` clears a new BGRA8Unorm texture, calls the Lua function with a live Metal render command encoder, then submits the command buffer and waits for completion. An encoding error discards the pass. The encoder expires when the callback returns. The resulting texture can be displayed by an applet or retrieved by an embedding host using `lm_texture`. Lua can call `texture:readPixels()` for a tightly packed BGRA byte string in Metal row order. Reuse textures and pipelines across UI redraws.
+Outside a live frame, `metal.render(pipeline, width, height, encode)` clears a new BGRA8Unorm texture, calls the Lua function with a live Metal render command encoder, then submits the command buffer and waits for completion. An encoding error discards the pass. The encoder expires when the callback returns. The resulting texture can be displayed by an applet or retrieved by an embedding host using `lm_texture`. Lua can call `texture:readPixels()` for a tightly packed BGRA byte string in Metal row order. Reuse textures and pipelines across UI redraws.
 
 ## Textures and two-pass rendering
 
-[TwoPass.lua](Examples/TwoPass.lua) is a complete applet. It uploads a four-pixel sprite, blends it over blue, then samples the composite with linear filtering and swaps its red and green channels for display.
+[TwoPass.lua](Examples/TwoPass.lua) is a complete applet. It uploads a four-pixel sprite, blends it over blue, then samples the composite with linear filtering and animates its red and green channels directly on a MetalKit drawable.
 
 | Lua API | Behavior |
 |---|---|
@@ -40,7 +40,28 @@ end
 | `metal.makeRenderPipelineState(source, vertex, fragment, blend)` | The default `"replace"` overwrites destination pixels. Choose `"alpha"` for straight-alpha shader output or `"premultipliedAlpha"` for premultiplied output. Both composite source over destination. |
 | `metal.renderInto(pipeline, target, encode, loadAction)` | Draw into an existing texture and return the same userdata. The default `"load"` preserves existing pixels for blending. Use `"clear"` to start over. An error in the callback discards its unsubmitted draws. |
 
-Use separate input and output textures within a pass. A later pass may sample a completed destination. Calls to `render` and `renderInto` wait for the GPU, so the intermediate texture stays on the GPU between calls without a Lua pixel readback.
+Use separate input and output textures within a pass. A later pass may sample a completed destination. Outside a live frame, each render call waits for completion. Intermediate textures stay on the GPU.
+
+## Live applet frames
+
+```lua
+function render()
+    return ui.canvas{ id = "scene", on_frame = function(frame)
+        -- frame.elapsed is seconds since this surface was created.
+        -- frame.width and frame.height are the current drawable dimensions in pixels.
+        metal.present(pipeline, function(encoder)
+            encoder:setFragmentBuffer(0, tint)
+            encoder:drawPrimitives("triangle", 0, 3)
+        end)
+    end }
+end
+```
+
+The view requests 30 frames per second and skips ticks while its previous frame is outstanding. Lua runs on its interpreter thread. Within the callback, `render` and `renderInto` append intermediate passes to the frame. Finish with one `metal.present(pipeline, encode)` pass. The host submits the whole command buffer asynchronously and presents the drawable. A failed encoding callback discards the frame, including earlier passes. Use `readPixels` outside the frame callback.
+
+Each frame allows 16 passes including presentation. Lua-created textures have the limits below. The host supplies the final drawable at its actual pixel size. Native hosts can use `lm_begin_frame`, `lm_end_frame` and `lm_release_frame`; their lifetime and threading contract is in the [public header](Sources/LuaMetal/include/LuaMetal.h).
+
+## Encoder methods
 
 | Encoder method | Arguments |
 |---|---|
@@ -52,4 +73,4 @@ Use separate input and output textures within a pass. A later pass may sample a 
 
 Primitives are `point`, `line`, `lineStrip`, `triangle`, and `triangleStrip`. Each stage has independent buffer, texture, and sampler slots 0–7. Shader buffer inputs are fixed-size, read-only, and at most 4096 bytes each. A draw checks the bound data against Metal pipeline reflection.
 
-Each state allows 32 live pipelines, 32 live samplers, and separate 32 MiB budgets for buffers and textures. One buffer accepts up to 4 MiB. Each target is at most 2048 × 2048. A pass allows 4096 encoder commands, 256 draws, 262144 total vertices, and 1 MiB of inline uploads. Source is limited to 65536 bytes. This version covers color rendering. Compute, depth attachments, and indexed drawing remain outside the API.
+Each state allows 32 live pipelines, 32 live samplers, and separate 32 MiB budgets for buffers and textures. One buffer accepts up to 4 MiB. Each Lua-created target is at most 2048 × 2048. A pass allows 4096 encoder commands, 256 draws, 262144 total vertices, and 1 MiB of inline uploads. Source is limited to 65536 bytes. This version covers color rendering. Compute, depth attachments, and indexed drawing remain outside the API.

@@ -63,6 +63,9 @@ struct LuaMetalTests {
         let example = try String(contentsOf: root.appending(path: "Packages/lua-metal/Examples/TwoPass.lua"),
                                  encoding: .utf8)
         let checks = """
+            compose()
+            local result = metal.render(filter, 64, 64, function(e) drawFiltered(e, 0) end)
+            function render() return ui.canvas{texture = result} end
             local mixed = string.char(127, 0, 128, 255)
             assert(composite:readPixels() == mixed .. blue .. string.char(0, 255, 0, 255, 0, 0, 255, 255))
             local pixels = result:readPixels()

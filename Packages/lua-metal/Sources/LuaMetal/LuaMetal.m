@@ -39,6 +39,10 @@ typedef struct {
     CFTypeRef queue;
     size_t textureBytes, bufferBytes, pipelines, samplers;
     BOOL rendering;
+    __unsafe_unretained id<MTLCommandBuffer> frameCommand;
+    __unsafe_unretained id<MTLTexture> drawableTexture;
+    NSUInteger framePasses;
+    BOOL frameFailed, presented;
 } Context;
 
 static int releaseHandle(lua_State *L) {
@@ -375,14 +379,79 @@ static int makeTexture(lua_State *L) {
     return 1;
 }
 
+// Host entry points run on the interpreter thread, outside a Lua call.
+static char contextKey;
+
+static Context *installedContext(lua_State *L) {
+    lua_rawgetp(L, LUA_REGISTRYINDEX, &contextKey);
+    Context *context = lua_touserdata(L, -1);
+    lua_pop(L, 1);
+    return context;
+}
+
+id<MTLCommandBuffer> lm_begin_frame(lua_State *L, id<MTLTexture> target) {
+    if (!lua_checkstack(L, 4)) return nil;
+    Context *context = installedContext(L);
+    if (!context || context->frameCommand || target.pixelFormat != MTLPixelFormatBGRA8Unorm) return nil;
+    id<MTLCommandQueue> queue = queueFor(context);
+    if (!queue || target.device != queue.device) return nil;
+    id<MTLCommandBuffer> command = [queue commandBuffer];
+    if (!command) return nil;
+    context->frameCommand = command;
+    context->drawableTexture = target;
+    context->framePasses = 0;
+    context->frameFailed = NO;
+    context->presented = NO;
+    return command;
+}
+
+BOOL lm_end_frame(lua_State *L) {
+    Context *context = installedContext(L);
+    if (!context || !context->frameCommand) return NO;
+    context->frameCommand = nil;
+    context->drawableTexture = nil;
+    return context->presented && !context->frameFailed;
+}
+
+void lm_release_frame(lua_State *L, id<MTLCommandBuffer> command) {
+    lua_pushnil(L);
+    lua_rawsetp(L, LUA_REGISTRYINDEX, (__bridge const void *)command);
+}
+
 // The destination userdata is on top and remains the result on success.
-static int encodePass(lua_State *L, Context *context, Pipeline *pipeline, MetalHandle *output,
+static int encodePass(lua_State *L, Context *context, Pipeline *pipeline, CFTypeRef destination,
                       int callback, MTLLoadAction loadAction) {
+    BOOL live = context->frameCommand != nil;
+    if (live) {
+        if (context->frameFailed || context->presented) return luaL_error(L, "Metal frame has already ended");
+        if (++context->framePasses > 16) return luaL_error(L, "Metal frame pass limit reached");
+        // Even if Lua catches an encoder error, a partially encoded frame must never be submitted.
+        context->frameFailed = YES;
+    }
     Encoding *scope = lua_newuserdatauv(L, sizeof(Encoding), 1);
     memset(scope, 0, sizeof(*scope));
     int encoderIndex = lua_gettop(L);
     luaL_setmetatable(L, ENCODER);
     lua_newtable(L);
+    if (live) {
+        // Keep the pipeline, destination and all bound resources charged through GPU completion.
+        lua_pushvalue(L, 1);
+        lua_rawseti(L, -2, 1);
+        lua_pushvalue(L, encoderIndex - 1);
+        lua_rawseti(L, -2, 2);
+        const void *frameKey = (__bridge const void *)context->frameCommand;
+        if (context->framePasses == 1) {
+            // Allocate Lua storage only inside the protected script call.
+            lua_newtable(L);
+            lua_pushvalue(L, -1);
+            lua_rawsetp(L, LUA_REGISTRYINDEX, frameKey);
+        } else {
+            lua_rawgetp(L, LUA_REGISTRYINDEX, frameKey);
+        }
+        lua_pushvalue(L, -2);
+        lua_rawseti(L, -2, context->framePasses);
+        lua_pop(L, 1);
+    }
     lua_setiuservalue(L, -2, 1);
     lua_pushvalue(L, callback);
     lua_pushvalue(L, -2);
@@ -390,17 +459,17 @@ static int encodePass(lua_State *L, Context *context, Pipeline *pipeline, MetalH
     char failure[2048] = {0};
     @autoreleasepool {
         id<MTLCommandQueue> queue = queueFor(context);
-        id<MTLTexture> texture = (__bridge id<MTLTexture>)output->object;
+        id<MTLTexture> texture = (__bridge id<MTLTexture>)destination;
         MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = texture;
         pass.colorAttachments[0].loadAction = loadAction;
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-        id<MTLCommandBuffer> command = [queue commandBuffer];
+        id<MTLCommandBuffer> command = live ? context->frameCommand : [queue commandBuffer];
         id<MTLRenderCommandEncoder> encoder = [command renderCommandEncoderWithDescriptor:pass];
         if (!encoder) strlcpy(failure, "Unable to allocate Metal render target", sizeof(failure));
         else {
             [encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)pipeline->handle.object];
-            scope->target = output->object;
+            scope->target = destination;
             scope->pipeline = pipeline;
             scope->encoder = encoder;
             context->rendering = YES;
@@ -408,7 +477,10 @@ static int encodePass(lua_State *L, Context *context, Pipeline *pipeline, MetalH
             context->rendering = NO;
             scope->encoder = nil;
             [encoder endEncoding];
-            if (status == LUA_OK) {
+            if (status == LUA_OK && live) {
+                context->frameFailed = NO;
+                ok = YES;
+            } else if (status == LUA_OK) {
                 [command commit];
                 [command waitUntilCompleted];
                 if (command.status == MTLCommandBufferStatusCompleted) {
@@ -432,7 +504,7 @@ static int render(lua_State *L) {
     luaL_checktype(L, 4, LUA_TFUNCTION);
     if (context->rendering) return luaL_error(L, "nested Metal passes are unavailable");
     MetalHandle *output = allocateTexture(L, context, width, height, NULL);
-    return encodePass(L, context, pipeline, output, 4, MTLLoadActionClear);
+    return encodePass(L, context, pipeline, output->object, 4, MTLLoadActionClear);
 }
 
 static int renderInto(lua_State *L) {
@@ -444,7 +516,19 @@ static int renderInto(lua_State *L) {
     int action = luaL_checkoption(L, 4, "load", actions);
     if (context->rendering) return luaL_error(L, "nested Metal passes are unavailable");
     lua_pushvalue(L, 2);
-    return encodePass(L, context, pipeline, target, 3, action ? MTLLoadActionClear : MTLLoadActionLoad);
+    return encodePass(L, context, pipeline, target->object, 3, action ? MTLLoadActionClear : MTLLoadActionLoad);
+}
+
+static int present(lua_State *L) {
+    Context *context = lua_touserdata(L, lua_upvalueindex(1));
+    Pipeline *pipeline = luaL_checkudata(L, 1, PIPELINE);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    if (!context->frameCommand) return luaL_error(L, "metal.present requires a live canvas frame");
+    if (context->rendering) return luaL_error(L, "nested Metal passes are unavailable");
+    lua_pushnil(L); // No Lua handle to the borrowed drawable.
+    encodePass(L, context, pipeline, (__bridge CFTypeRef)context->drawableTexture, 2, MTLLoadActionClear);
+    context->presented = YES;
+    return 0;
 }
 
 id<MTLTexture> lm_texture(lua_State *L, int index) {
@@ -457,6 +541,7 @@ static int readPixels(lua_State *L) {
     MetalHandle *handle = luaL_checkudata(L, 1, TEXTURE);
     lua_getiuservalue(L, 1, 1);
     Context *context = luaL_checkudata(L, -1, CONTEXT);
+    if (context->frameCommand) return luaL_error(L, "readPixels requires a completed frame");
     __unsafe_unretained id<MTLTexture> texture = (__bridge id<MTLTexture>)handle->object;
     size_t row = texture.width * 4;
     size_t stride = (row + 255) & ~(size_t)255;
@@ -527,9 +612,11 @@ int luaopen_metal(lua_State *L) {
     Context *context = lua_newuserdatauv(L, sizeof(Context), 0);
     memset(context, 0, sizeof(*context));
     luaL_setmetatable(L, CONTEXT);
+    lua_pushvalue(L, -1);
+    lua_rawsetp(L, LUA_REGISTRYINDEX, &contextKey);
     const luaL_Reg functions[] = {
         {"makeBuffer", makeBuffer}, {"makeRenderPipelineState", makePipeline}, {"makeTexture", makeTexture},
-        {"makeSamplerState", makeSampler}, {"render", render}, {"renderInto", renderInto}, {NULL, NULL}
+        {"makeSamplerState", makeSampler}, {"render", render}, {"renderInto", renderInto}, {"present", present}, {NULL, NULL}
     };
     luaL_setfuncs(L, functions, 1);
     return 1;
