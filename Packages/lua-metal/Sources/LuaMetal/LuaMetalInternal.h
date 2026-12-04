@@ -43,7 +43,9 @@ BufferStorage *bufferStorage(lua_State *L, int argument);
 void checkFramePass(lua_State *L, Context *context);
 void pinStorageInTable(lua_State *L, int table, int version, BufferStorage *storage);
 void pinFrameResources(lua_State *L, Context *context);
+void checkResourceOwner(lua_State *L, int handle, Context *context);
 void checkPipelineBudget(lua_State *L, Context *context);
 int makeComputePipeline(lua_State *L);
 int compute(lua_State *L);
+int compute2D(lua_State *L);
 #pragma GCC visibility pop

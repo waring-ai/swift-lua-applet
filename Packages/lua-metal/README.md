@@ -27,7 +27,7 @@ function render()
 end
 ```
 
-Outside a live frame, `metal.render(pipeline, width, height, encode)` clears a new BGRA8Unorm texture, calls the Lua function with a live Metal render command encoder, then submits the command buffer and waits for completion. An encoding error discards the pass. The encoder expires when the callback returns. The resulting texture can be displayed by an applet or retrieved by an embedding host using `lm_texture`. Lua can call `texture:readPixels()` for a tightly packed BGRA byte string in Metal row order. Reuse textures and pipelines across UI redraws.
+Outside a live frame, `metal.render(pipeline, width, height, encode)` clears a new BGRA8Unorm texture, calls the Lua function with a live Metal render command encoder, then submits the command buffer and waits for completion. An encoding error discards the pass. The encoder expires when the callback returns. The resulting texture can be displayed by an applet or retrieved by an embedding host using `lm_texture`. On this BGRA target, `texture:readPixels()` returns tightly packed BGRA bytes in Metal row order. Reuse textures and pipelines across UI redraws.
 
 ## Viewport and scissor
 
@@ -137,6 +137,24 @@ end)
 For a buffer binding, supply at least one complete MSL record per dispatched thread. Kernels are responsible for keeping their accesses in range. Compute buffers are initialized once from Lua and updated on the GPU. Use ordinary buffers for Lua `buffer:write` and index data. Both kinds share the same allocation limits.
 
 Call `metal.compute` between passes. In a live frame it consumes one pass and runs in submission order on the same command buffer as presentation. If the host discards the frame before submission, its kernels never update the buffers. Outside a live frame the call waits for completion, so standalone Lua can use the same kernel followed by `metal.render`.
+
+## 2D compute and writable textures
+
+[ReactionDiffusion.lua](Examples/ReactionDiffusion.lua) evolves two chemical concentrations on a 256 × 256 grid. Four Gray–Scott steps alternate between two RG16Float textures, then a fragment shader samples the result. The even step count puts each completed frame back in the same texture. Discarding an unsubmitted frame preserves the last displayed field.
+
+```lua
+local initial = string.rep(string.pack("<I2I2", 0x3c00, 0), width * height) -- A = 1, B = 0
+local field = metal.makeComputeTexture(width, height, "rg16Float", initial)
+local scratch = metal.makeComputeTexture(width, height, "rg16Float", initial)
+local rates = {[0] = string.pack("<ff", 0.029, 0.057)}
+metal.compute2D(kernel, width, height, rates, {[0] = field, [1] = scratch})
+```
+
+`metal.compute2D(pipeline, width, height, buffers, textures)` runs one thread per grid point. Use `uint2 p [[thread_position_in_grid]]` in the kernel. Both dimensions must be positive, with at most 262144 threads in total. The existing per-thread buffer length check uses the total grid size. Each dispatch uses one pass regardless of dimensions.
+
+The two tables use independent zero-based slots 0–7 for MSL `[[buffer(n)]]` and `[[texture(n)]]`. Supply an empty buffer table for a texture-only kernel. The texture table is optional for buffer-only kernels and is also accepted as the fourth argument to 1D `metal.compute`. Bind every active slot. Use separate read and write texture arguments of type `texture2d<float>` or `texture2d<half>` with the appropriate MSL access qualifier. Each output must be writable, cover the dispatch grid, and be distinct from every other texture binding. Inputs may be uploaded, rendered, or compute textures. The kernel chooses valid read coordinates for each input.
+
+`metal.makeComputeTexture(width, height, format, bytes)` accepts `"rg16Float"` (two little-endian IEEE binary16 values per texel, R then G) and `"bgra8Unorm"` (four BGRA bytes per texel). Both formats use four tightly packed bytes per pixel, top row first, and share the existing texture budget. `writeRegion` and `readPixels` use that native format. Render shaders can sample either format. Use a BGRA texture as the color attachment for `renderInto`.
 
 ## Partial buffer updates
 

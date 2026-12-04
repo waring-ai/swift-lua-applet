@@ -56,6 +56,13 @@ void *newHandle(lua_State *L, const char *type, size_t size) {
     return handle;
 }
 
+void checkResourceOwner(lua_State *L, int handle, Context *context) {
+    lua_getiuservalue(L, handle, 1);
+    BOOL same = lua_touserdata(L, -1) == context;
+    lua_pop(L, 1);
+    if (!same) luaL_error(L, "resource belongs to another Metal context");
+}
+
 id<MTLCommandQueue> queueFor(Context *context) {
     if (!context->queue) {
         id<MTLCommandQueue> queue = [MTLCreateSystemDefaultDevice() newCommandQueue];
@@ -459,12 +466,7 @@ static int setBuffer(lua_State *L, BOOL vertex) {
     lua_Integer slot = luaL_checkinteger(L, 2);
     lua_Integer offset = luaL_optinteger(L, 4, 0);
     BufferStorage *storage = bufferStorage(L, 3);
-    if (storage->gpuWritable) {
-        lua_getiuservalue(L, -1, 1);
-        BOOL sameContext = lua_touserdata(L, -1) == scope->context;
-        lua_pop(L, 1);
-        luaL_argcheck(L, sameContext, 3, "compute buffer belongs to another Metal context");
-    }
+    if (storage->gpuWritable) checkResourceOwner(L, -1, scope->context);
     __unsafe_unretained id<MTLBuffer> buffer = (__bridge id<MTLBuffer>)storage->handle.object;
     luaL_argcheck(L, slot >= 0 && slot < SlotCount, 2, "slot must be 0 through 7");
     luaL_argcheck(L, offset >= 0 && (NSUInteger)offset < buffer.length && offset % 256 == 0,
@@ -517,8 +519,9 @@ static int bindTexture(lua_State *L, BOOL vertex) {
     MetalHandle *handle = luaL_checkudata(L, 3, TEXTURE);
     luaL_argcheck(L, slot >= 0 && slot < SlotCount, 2, "slot must be 0 through 7");
     luaL_argcheck(L, handle->object != scope->target, 3, "cannot sample the active render target");
+    __unsafe_unretained id<MTLTexture> texture = (__bridge id<MTLTexture>)handle->object;
+    if (texture.usage & MTLTextureUsageShaderWrite) checkResourceOwner(L, 3, scope->context);
     pinResource(L, 3);
-    id<MTLTexture> texture = (__bridge id<MTLTexture>)handle->object;
     if (vertex) {
         [scope->encoder setVertexTexture:texture atIndex:slot];
         scope->vertex.textures[slot] = YES;
@@ -645,17 +648,17 @@ static NSUInteger dimension(lua_State *L, int index) {
 
 // Push the texture and reserve its budget before Lua can run the encoding callback.
 static MetalHandle *allocateTexture(lua_State *L, Context *context, NSUInteger width, NSUInteger height,
-                                    const char *pixels, MTLPixelFormat format) {
+                                    const char *pixels, MTLPixelFormat format, MTLTextureUsage usage) {
     size_t cost = MAX(4096, ((width * 4 + 255) & ~(size_t)255) * height);
     if (context->textureBytes + cost > ResourceBudget) lua_gc(L, LUA_GCCOLLECT);
-    if (context->textureBytes + cost > ResourceBudget) luaL_error(L, "Metal texture limit reached");
     BOOL depth = format == MTLPixelFormatDepth32Float;
     MetalHandle *handle = newHandle(L, depth ? DEPTH : TEXTURE, sizeof(MetalHandle));
+    if (context->textureBytes + cost > ResourceBudget) luaL_error(L, "Metal texture limit reached");
     @autoreleasepool {
         id<MTLDevice> device = queueFor(context).device;
         MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                                                         width:width height:height mipmapped:NO];
-        desc.usage = depth ? MTLTextureUsageRenderTarget : MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        desc.usage = usage;
         if (depth) desc.storageMode = MTLStorageModePrivate;
         if (pixels) desc.storageMode = device.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
         id<MTLTexture> texture = [device newTextureWithDescriptor:desc];
@@ -680,7 +683,7 @@ static CFTypeRef pinDepth(lua_State *L, Context *context, NSUInteger width, NSUI
     MetalHandle *handle = lua_touserdata(L, -1);
     if (!handle) {
         lua_pop(L, 1);
-        handle = allocateTexture(L, context, width, height, NULL, MTLPixelFormatDepth32Float);
+        handle = allocateTexture(L, context, width, height, NULL, MTLPixelFormatDepth32Float, MTLTextureUsageRenderTarget);
         lua_pushvalue(L, -1);
         lua_rawseti(L, -3, key);
     }
@@ -689,16 +692,34 @@ static CFTypeRef pinDepth(lua_State *L, Context *context, NSUInteger width, NSUI
     return handle->object;
 }
 
-static int makeTexture(lua_State *L) {
+static const char *texelLengthError(MTLPixelFormat format) {
+    return format == MTLPixelFormatRG16Float ? "expected width * height * 4 tightly packed RG16Float bytes"
+                                             : "expected width * height * 4 tightly packed BGRA bytes";
+}
+
+static int makeDataTexture(lua_State *L, BOOL writable) {
     Context *context = lua_touserdata(L, lua_upvalueindex(1));
     NSUInteger width = dimension(L, 1), height = dimension(L, 2);
+    MTLPixelFormat format = MTLPixelFormatBGRA8Unorm;
+    MTLTextureUsage usage = MTLTextureUsageShaderRead;
+    if (writable) {
+        static const char *const formats[] = {"bgra8Unorm", "rg16Float", NULL};
+        int index = luaL_checkoption(L, 3, NULL, formats);
+        if (index == 1) format = MTLPixelFormatRG16Float;
+        usage |= MTLTextureUsageShaderWrite;
+    }
+    if (format == MTLPixelFormatBGRA8Unorm) usage |= MTLTextureUsageRenderTarget;
+    int data = writable ? 4 : 3;
     size_t length;
-    luaL_checktype(L, 3, LUA_TSTRING);
-    const char *pixels = lua_tolstring(L, 3, &length);
-    luaL_argcheck(L, length == width * height * 4, 3, "expected width * height * 4 tightly packed BGRA bytes");
-    allocateTexture(L, context, width, height, pixels, MTLPixelFormatBGRA8Unorm);
+    luaL_checktype(L, data, LUA_TSTRING);
+    const char *pixels = lua_tolstring(L, data, &length);
+    luaL_argcheck(L, length == width * height * 4, data, texelLengthError(format));
+    allocateTexture(L, context, width, height, pixels, format, usage);
     return 1;
 }
+
+static int makeTexture(lua_State *L) { return makeDataTexture(L, NO); }
+static int makeComputeTexture(lua_State *L) { return makeDataTexture(L, YES); }
 
 // Host entry points run on the interpreter thread, outside a Lua call.
 static char contextKey;
@@ -856,7 +877,8 @@ static int render(lua_State *L) {
     NSUInteger width = dimension(L, 2), height = dimension(L, 3);
     luaL_checktype(L, 4, LUA_TFUNCTION);
     if (context->rendering) return luaL_error(L, "nested Metal passes are unavailable");
-    MetalHandle *output = allocateTexture(L, context, width, height, NULL, MTLPixelFormatBGRA8Unorm);
+    MetalHandle *output = allocateTexture(L, context, width, height, NULL, MTLPixelFormatBGRA8Unorm,
+                                          MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     return encodePass(L, context, pipeline, output->object, 4, MTLLoadActionClear);
 }
 
@@ -865,6 +887,9 @@ static int renderInto(lua_State *L) {
     Context *context = lua_touserdata(L, lua_upvalueindex(1));
     Pipeline *pipeline = luaL_checkudata(L, 1, PIPELINE);
     MetalHandle *target = luaL_checkudata(L, 2, TEXTURE);
+    __unsafe_unretained id<MTLTexture> texture = (__bridge id<MTLTexture>)target->object;
+    if (texture.usage & MTLTextureUsageShaderWrite) checkResourceOwner(L, 2, context);
+    luaL_argcheck(L, texture.pixelFormat == MTLPixelFormatBGRA8Unorm, 2, "renderInto requires a BGRA8 render target");
     luaL_checktype(L, 3, LUA_TFUNCTION);
     int action = luaL_checkoption(L, 4, "load", actions);
     if (context->rendering) return luaL_error(L, "nested Metal passes are unavailable");
@@ -901,7 +926,7 @@ static int writeRegion(lua_State *L) {
     size_t row = width * 4, length;
     luaL_checktype(L, 6, LUA_TSTRING);
     const char *pixels = lua_tolstring(L, 6, &length);
-    luaL_argcheck(L, length == row * height, 6, "expected width * height * 4 tightly packed BGRA bytes");
+    luaL_argcheck(L, length == row * height, 6, texelLengthError(texture.pixelFormat));
 
     lua_getiuservalue(L, 1, 1);
     Context *context = luaL_checkudata(L, -1, CONTEXT);
@@ -1054,6 +1079,7 @@ int luaopen_metal(lua_State *L) {
     lua_pushvalue(L, -1);
     lua_rawsetp(L, LUA_REGISTRYINDEX, &contextKey);
     const luaL_Reg functions[] = {
+        {"compute2D", compute2D}, {"makeComputeTexture", makeComputeTexture},
         {"makeComputePipelineState", makeComputePipeline}, {"compute", compute}, {"makeComputeBuffer", makeComputeBuffer},
         {"makeBuffer", makeBuffer}, {"makeRenderPipelineState", makePipeline}, {"makeTexture", makeTexture},
         {"makeSamplerState", makeSampler}, {"render", render}, {"renderInto", renderInto}, {"present", present}, {NULL, NULL}

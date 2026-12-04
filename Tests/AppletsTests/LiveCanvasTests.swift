@@ -14,15 +14,19 @@ struct LiveCanvasTests {
         folder = try TemporaryFolder()
     }
 
+    func exampleSource(name: String) throws -> String {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let example = root.appending(path: "Packages/lua-metal/Examples/\(name).lua")
+        return try String(contentsOf: example, encoding: .utf8)
+    }
+
     func loadExample(
         name: String = "TwoPass",
         extra: String = "",
         configure: @escaping AppletConfiguration = { _ in }
     ) async throws -> AppletSession {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        let example = root.appending(path: "Packages/lua-metal/Examples/\(name).lua")
-        let code = try String(contentsOf: example, encoding: .utf8)
+        let code = try exampleSource(name: name)
         let script = try folder.write(code + "\n" + extra, to: "Applets/Main.lua")
         let session = AppletSession(script: script, files: folder.url, configure: configure)
         await session.reload()

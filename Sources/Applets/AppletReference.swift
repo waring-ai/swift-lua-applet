@@ -185,6 +185,13 @@ public nonisolated enum AppletReference {
         an instance stream for the next draw. Use ordinary buffers for index data and Lua writes.
         Outside a frame a dispatch waits for completion. Discarding an unsubmitted live frame discards its kernels.
 
+        For a 2D simulation call `metal.compute2D(kernel, width, height, buffers, textures)` with
+        at most 262144 total threads. Buffers and textures use separate zero-based slots 0–7.
+        Create outputs with `metal.makeComputeTexture(width, height, "rg16Float", bytes)` for pairs of
+        little-endian binary16 concentrations, or use "bgra8Unorm" for color. Both take four bytes per texel.
+        A write texture must cover the grid and be distinct from every other bound texture. Alternate two
+        textures to evolve a field, then sample the result in a render shader. A 2D dispatch uses one pass.
+
         Use `encoder:setViewport(x, y, width, height)` to place a scene inside a target.
         Viewports support fractional pixels, positive dimensions, and a depth range of 0 to 1.
         Use `encoder:setScissorRect(x, y, width, height)` to clip subsequent draws to whole pixels.
