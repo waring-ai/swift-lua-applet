@@ -40,4 +40,16 @@ The session serializes runs and supplies `runs.get(id)`, `runs.last()`, `runs.li
 `AppletReference.text` documents the controls, charts, Metal canvas, persistent state, file functions and execution limits.
 File access is confined to the supplied directory. Call `session.refresh()` after data changes and `await session.reload()` after script changes.
 
-Run `swift test` to exercise the sandbox, renderer models, run lifecycle and script APIs. The vendored Lua sources are covered by LICENSE-Lua.txt.
+## Building from a checkout
+
+SwiftPM fetches the pinned Lua submodule when resolving this package as a dependency. For a direct Git checkout, use:
+
+```sh
+git clone --recurse-submodules https://github.com/waring-ai/swift-lua-applet.git
+cd swift-lua-applet
+swift test
+```
+
+In an existing checkout, run `git submodule update --init --recursive` after pulling a changed Lua pin.
+The CLua target compiles an explicit subset of the upstream sources alongside its Swift bridge.
+Lua's license is included in LICENSE-Lua.txt.
