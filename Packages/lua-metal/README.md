@@ -217,9 +217,9 @@ metal.refitInstances(scene, translate(x,0,0.7)..translate(0.65,y,1.4))
 metal.compute2D(trace, width, height, {[0]=scene}, {[0]=image})
 ```
 
-Create the scene outside a frame with a dense Lua array of 1–4096 triangle mesh handles from the same Metal context. The scene retains those handles and fixes their order. Supply one affine transform per instance, both at creation and on each refit. Each transform contains 12 little-endian float32 values (48 bytes). Pack the X, Y and Z basis columns followed by the translation column, three values each. All entries must be finite and the basis must be invertible.
+Create the scene outside a frame with a dense Lua array of 1–4096 triangle or bounding-box structure handles from the same Metal context. The scene retains those handles and fixes their order. Supply one affine transform per instance, both at creation and on each refit. Each transform contains 12 little-endian float32 values (48 bytes). Pack the X, Y and Z basis columns followed by the translation column, three values each. All entries must be finite and the basis must be invertible.
 
-Bind the scene to an MSL `instance_acceleration_structure` in either compute API. Use an `intersector<triangle_data, instancing>` with ray mask `0xff`. The hit’s zero-based `instance_id` identifies the entry in the original array. Its `primitive_id` identifies the triangle within that entry’s mesh.
+Bind the scene to an MSL `instance_acceleration_structure` in either compute API. Use an `intersector<triangle_data, instancing>` with ray mask `0xff`. The hit’s zero-based `instance_id` identifies the entry in the original array. Its `primitive_id` identifies the primitive within that entry’s geometry.
 
 A live refit consumes one pass on the frame command buffer. The next dispatch sees the new pose, and discarding the frame also discards its refit. Each refit uses fresh instance descriptors and scratch storage within the shared 32 MiB buffer budget. Live frames retain that storage until release. Outside a frame, refitting waits for GPU completion.
 
@@ -245,6 +245,23 @@ A mesh built from a same-context compute buffer retains that buffer’s storage 
 Call `metal.refitTriangles(mesh)` after the last vertex write. Before tracing an instance scene that contains that mesh, call `metal.refitInstances(scene, transforms)` to refresh its bounds, even when the transforms are unchanged. Refit a shared mesh once, then refit each enclosing scene you intend to trace. A kernel tracing the primitive mesh directly needs only the triangle refit.
 
 Each refit consumes one live pass and retains its scratch allocation within the 32 MiB buffer budget until frame release. Deformation, refits and tracing follow command-buffer order. Discarding an unsubmitted frame preserves the previously submitted geometry.
+
+### Procedural ray tracing
+
+[Billiards.lua](Examples/Billiards.lua) instances a single analytic sphere three times above a triangle felt surface. Camera and shadow rays use the same scene. A ray that enters the local box only hits a ball if the intersection function accepts a sphere root within the ray’s distance interval.
+
+```lua
+local ball = metal.makeBoundingBoxAccelerationStructure(string.pack("<ffffff", -1,-1,-1, 1,1,1))
+local scene = metal.makeInstanceAccelerationStructure({felt, ball}, transforms)
+local trace = metal.makeComputePipelineState(source, "billiards", "unitSphere")
+metal.compute2D(trace, width, height, {[0]=scene, [1]=view}, {[0]=image})
+```
+
+Build boxes during setup on a device with `supportsRaytracing()`. Each 24-byte record contains the local minimum XYZ then maximum XYZ as finite little-endian float32 values, ordered on each axis. Supply one or more complete records up to 4 MiB. Their order defines zero-based primitive IDs. Bounds stay fixed. Move or scale instances with `refitInstances`.
+
+The optional third pipeline argument names one MSL bounding-box intersection function in the same source as the compute kernel. Declare an `intersection_function_table` at a free buffer slot (0–7), and pass it to the intersector. Match the intersection tags on the function, table and intersector. LuaMetal binds the table automatically at dispatch. Omit that slot from the Lua input table. Use intersection built-ins such as object-space origin, direction, ray limits, and primitive ID. Function-table buffer arguments are unsupported. For a scaled instance, keep the local direction’s length when solving for hit distance.
+
+Both compute APIs accept a box structure directly at a primitive acceleration structure slot, or a mixed scene at an instance slot. Bind a pipeline with a linked function whenever the geometry includes boxes. The pipeline owns its table. Dispatch retains both through live-frame completion, and the table allocation shares the buffer budget.
 
 ## GPU-driven indirect drawing
 

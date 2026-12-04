@@ -7,6 +7,8 @@
 #define COMPUTE_PIPELINE "lua-metal.compute-pipeline"
 #define BUFFER "lua-metal.buffer"
 #define TRIANGLE_STRUCTURE "lua-metal.triangle-structure"
+#define BOX_STRUCTURE "lua-metal.box-structure"
+#define INTERSECTION_TABLE "lua-metal.intersection-table"
 #define INSTANCE_STRUCTURE "lua-metal.instance-structure"
 #define ACCELERATION_WORK "lua-metal.acceleration-work"
 #define INDIRECT_DRAW "lua-metal.indirect-draw"
@@ -16,6 +18,8 @@
 #define DEPTH "lua-metal.depth"
 #define ENCODER "lua-metal.encoder"
 #define CONTEXT "lua-metal.context"
+// Opaque triangles keep the default geometry offset of zero.
+enum { ProceduralFunctionIndex = 1 };
 enum { SlotCount = 8, MaxBytes = 4096, PassVertexLimit = 262144, ResourceBudget = 32 << 20 };
 
 typedef struct {
@@ -28,6 +32,7 @@ typedef struct {
     MetalHandle handle;
     CFTypeRef meshes;
     NSUInteger count;
+    BOOL containsBoxes;
     uint32_t meshIndices[];
 } InstanceScene;
 
@@ -76,6 +81,7 @@ int refitTriangles(lua_State *L);
 size_t accelerationAllocationCost(NSUInteger length);
 int makeInstanceAccelerationStructure(lua_State *L);
 int refitInstances(lua_State *L);
+int makeBoundingBoxAccelerationStructure(lua_State *L);
 int makeTriangleAccelerationStructure(lua_State *L);
 int makeComputePipeline(lua_State *L);
 int compute(lua_State *L);

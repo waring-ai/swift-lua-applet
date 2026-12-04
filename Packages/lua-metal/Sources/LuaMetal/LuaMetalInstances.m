@@ -32,12 +32,13 @@ static void captureMeshes(lua_State *L, Context *context, InstanceScene *scene) 
     while (lua_next(L, 1)) {
         lua_Integer index = lua_tointeger(L, -2);
         luaL_argcheck(L, lua_isinteger(L, -2) && index >= 1 && (NSUInteger)index <= scene->count,
-                      1, "expected a dense array of triangle meshes");
+                      1, "expected a dense array of primitive acceleration structures");
         lua_pop(L, 1);
     }
     for (NSUInteger i = 0; i < scene->count; i++) {
         lua_rawgeti(L, 1, i + 1);
-        luaL_checkudata(L, -1, TRIANGLE_STRUCTURE);
+        if (luaL_testudata(L, -1, BOX_STRUCTURE)) scene->containsBoxes = YES;
+        else luaL_checkudata(L, -1, TRIANGLE_STRUCTURE);
         checkResourceOwner(L, -1, context);
         lua_rawseti(L, handles, i + 1);
     }
@@ -69,7 +70,7 @@ static NSString *encodeInstances(Context *context, InstanceScene *scene, const c
     MTLAccelerationStructureInstanceDescriptor *instances = records.contents;
     for (NSUInteger i = 0; i < scene->count; i++) {
         instances[i] = (MTLAccelerationStructureInstanceDescriptor){
-            .options = MTLAccelerationStructureInstanceOptionOpaque, .mask = 0xff,
+            .mask = 0xff, // Each geometry descriptor supplies its own opacity.
             .accelerationStructureIndex = scene->meshIndices[i]
         };
         memcpy(&instances[i].transformationMatrix, transforms + i * TransformBytes, TransformBytes);
@@ -93,7 +94,7 @@ static int updateInstances(lua_State *L, BOOL build) {
     if (build) {
         luaL_checktype(L, 1, LUA_TTABLE);
         size_t count = lua_rawlen(L, 1);
-        luaL_argcheck(L, count && count <= MaxInstances, 1, "expected 1 through 4096 triangle mesh instances");
+        luaL_argcheck(L, count && count <= MaxInstances, 1, "expected 1 through 4096 primitive instances");
         scene = newHandleWithValues(L, INSTANCE_STRUCTURE, sizeof(*scene) + count * sizeof(uint32_t), 2);
         scene->count = count;
         captureMeshes(L, context, scene);

@@ -2,7 +2,7 @@
 
 enum { MaxDispatchThreads = 262144 };
 
-typedef enum { SlotUnused, SlotReadBuffer, SlotWriteBuffer, SlotTriangleStructure, SlotInstanceStructure } KernelSlotType;
+typedef enum { SlotUnused, SlotReadBuffer, SlotWriteBuffer, SlotPrimitiveStructure, SlotInstanceStructure, SlotIntersectionTable } KernelSlotType;
 
 typedef struct {
     KernelSlotType type;
@@ -13,6 +13,7 @@ typedef enum { TextureUnused, TextureRead, TextureWrite } TextureAccess;
 
 typedef struct {
     MetalHandle handle;
+    MetalHandle *intersectionTable; // Anchored by the second Lua uservalue.
     KernelBinding slots[SlotCount];
     TextureAccess textures[SlotCount];
 } ComputePipeline;
@@ -30,8 +31,13 @@ static BOOL readKernelBindings(MTLComputePipelineReflection *reflection, Compute
             else return NO;
             continue;
         }
+        if (binding.type == MTLBindingTypeIntersectionFunctionTable) {
+            if (!pipeline->intersectionTable) return NO;
+            pipeline->slots[binding.index].type = SlotIntersectionTable;
+            continue;
+        }
         if (binding.type == MTLBindingTypePrimitiveAccelerationStructure) {
-            pipeline->slots[binding.index].type = SlotTriangleStructure;
+            pipeline->slots[binding.index].type = SlotPrimitiveStructure;
             continue;
         }
         if (binding.type == MTLBindingTypeInstanceAccelerationStructure) {
@@ -50,14 +56,38 @@ static BOOL readKernelBindings(MTLComputePipelineReflection *reflection, Compute
     return YES;
 }
 
+static NSString *attachIntersectionTable(id<MTLComputePipelineState> state, id<MTLFunction> intersection,
+                                         ComputePipeline *pipeline, Context *context) {
+    BOOL used = NO;
+    for (NSUInteger slot = 0; slot < SlotCount; slot++)
+        if (pipeline->slots[slot].type == SlotIntersectionTable) used = YES;
+    if (!used) return @"Compute kernel needs an active intersection_function_table binding";
+    MTLIntersectionFunctionTableDescriptor *descriptor = [MTLIntersectionFunctionTableDescriptor intersectionFunctionTableDescriptor];
+    descriptor.functionCount = ProceduralFunctionIndex + 1;
+    id<MTLFunctionHandle> function = [state functionHandleWithFunction:intersection];
+    id<MTLIntersectionFunctionTable> table = [state newIntersectionFunctionTableWithDescriptor:descriptor];
+    if (!function || !table) return @"Unable to create Metal intersection function table";
+    size_t cost = accelerationAllocationCost(MAX(table.allocatedSize, 1));
+    if (cost > ResourceBudget - context->bufferBytes) return accelerationBudgetExceeded;
+    [table setFunction:function atIndex:ProceduralFunctionIndex];
+    *pipeline->intersectionTable = (MetalHandle){CFBridgingRetain(table), cost, &context->bufferBytes};
+    context->bufferBytes += cost;
+    return nil;
+}
+
 int makeComputePipeline(lua_State *L) {
     Context *context = lua_touserdata(L, lua_upvalueindex(1));
     size_t length;
     const char *bytes = luaL_checklstring(L, 1, &length);
     const char *name = luaL_checkstring(L, 2);
     luaL_argcheck(L, length && length <= 65536, 1, "expected 1 to 65536 bytes of Metal source");
+    const char *intersectionName = luaL_optstring(L, 3, NULL);
     checkPipelineBudget(L, context);
-    ComputePipeline *pipeline = newHandle(L, COMPUTE_PIPELINE, sizeof(*pipeline));
+    ComputePipeline *pipeline = newHandleWithValues(L, COMPUTE_PIPELINE, sizeof(*pipeline), intersectionName ? 2 : 1);
+    if (intersectionName) {
+        pipeline->intersectionTable = newHandle(L, INTERSECTION_TABLE, sizeof(MetalHandle));
+        lua_setiuservalue(L, -2, 2);
+    }
     char failure[2048] = {0};
     @autoreleasepool {
         id<MTLDevice> device = queueFor(context).device;
@@ -68,14 +98,38 @@ int makeComputePipeline(lua_State *L) {
         id<MTLFunction> function = entry ? [library newFunctionWithName:entry] : nil;
         MTLComputePipelineReflection *reflection = nil;
         id<MTLComputePipelineState> state = nil;
-        if (function && function.functionType == MTLFunctionTypeKernel) {
-            state = [device newComputePipelineStateWithFunction:function
-                                                        options:MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo
-                                                     reflection:&reflection error:&error];
+        id<MTLFunction> intersection = nil;
+        NSString *failureReason = nil;
+        if (intersectionName) {
+            NSString *symbol = [NSString stringWithUTF8String:intersectionName];
+            intersection = symbol ? [library newFunctionWithName:symbol] : nil;
+            if (!device.supportsRaytracing) failureReason = @"Metal ray tracing is unavailable";
+            else if (library && intersection.functionType != MTLFunctionTypeIntersection)
+                failureReason = @"Expected a Metal intersection function";
         }
-        if (!state) strlcpy(failure, error.localizedDescription.UTF8String ?: "Invalid Metal compute kernel", sizeof(failure));
+        if (!failureReason && function && function.functionType == MTLFunctionTypeKernel) {
+            MTLComputePipelineDescriptor *descriptor = [MTLComputePipelineDescriptor new];
+            descriptor.computeFunction = function;
+            if (intersection) {
+                MTLLinkedFunctions *linked = [MTLLinkedFunctions new];
+                linked.functions = @[intersection];
+                descriptor.linkedFunctions = linked;
+            }
+            state = [device newComputePipelineStateWithDescriptor:descriptor
+                                                          options:MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo
+                                                       reflection:&reflection error:&error];
+        }
+        if (!state) failureReason = failureReason ?: error.localizedDescription ?: @"Invalid Metal compute kernel";
         else if (!reflection || !readKernelBindings(reflection, pipeline))
-            strlcpy(failure, "Compute kernels accept plain data buffers, acceleration structures and separate read or write color textures at slots 0 through 7", sizeof(failure));
+            failureReason = @"Unsupported Metal compute binding or missing linked intersection function at slots 0 through 7";
+        else if (intersection) {
+            failureReason = attachIntersectionTable(state, intersection, pipeline, context);
+            if (failureReason == accelerationBudgetExceeded) {
+                lua_gc(L, LUA_GCCOLLECT);
+                failureReason = attachIntersectionTable(state, intersection, pipeline, context);
+            }
+        }
+        if (failureReason) strlcpy(failure, failureReason.UTF8String, sizeof(failure));
         else {
             pipeline->handle = (MetalHandle){ CFRetain((__bridge CFTypeRef)state), 1, &context->pipelines };
             context->pipelines++;
@@ -100,7 +154,8 @@ static void checkSlots(lua_State *L, int table, ComputePipeline *pipeline, BOOL 
     while (lua_next(L, table)) {
         lua_Integer slot = lua_tointeger(L, -2);
         if (!lua_isinteger(L, -2) || slot < 0 || slot >= SlotCount ||
-            !(textures ? pipeline->textures[slot] : pipeline->slots[slot].type))
+            !(textures ? pipeline->textures[slot] : pipeline->slots[slot].type) ||
+            (!textures && pipeline->slots[slot].type == SlotIntersectionTable))
             luaL_error(L, "unexpected Metal compute binding");
         lua_pop(L, 1);
     }
@@ -112,12 +167,24 @@ static void readInputs(lua_State *L, Context *context, ComputePipeline *pipeline
     checkSlots(L, table, pipeline, NO);
     for (int slot = 0; slot < SlotCount; slot++) {
         KernelBinding binding = pipeline->slots[slot];
-        if (binding.type == SlotUnused) continue;
+        if (binding.type == SlotUnused || binding.type == SlotIntersectionTable) continue;
         lua_rawgeti(L, table, slot);
-        if (binding.type == SlotTriangleStructure || binding.type == SlotInstanceStructure) {
+        if (binding.type == SlotPrimitiveStructure || binding.type == SlotInstanceStructure) {
             BOOL instanced = binding.type == SlotInstanceStructure;
-            MetalHandle *handle = luaL_checkudata(L, -1, instanced ? INSTANCE_STRUCTURE : TRIANGLE_STRUCTURE);
-            if (instanced) inputs[slot].instancedMeshes = ((InstanceScene *)handle)->meshes;
+            MetalHandle *handle;
+            BOOL requiresTable;
+            if (instanced) {
+                InstanceScene *scene = luaL_checkudata(L, -1, INSTANCE_STRUCTURE);
+                handle = &scene->handle;
+                inputs[slot].instancedMeshes = scene->meshes;
+                requiresTable = scene->containsBoxes;
+            } else {
+                handle = luaL_testudata(L, -1, BOX_STRUCTURE);
+                requiresTable = handle != NULL;
+                if (!handle) handle = luaL_checkudata(L, -1, TRIANGLE_STRUCTURE);
+            }
+            if (requiresTable && !pipeline->intersectionTable)
+                luaL_error(L, "procedural geometry requires a linked intersection function");
             checkResourceOwner(L, -1, context);
             inputs[slot].accelerationStructure = handle->object;
             inputs[slot].stackIndex = lua_gettop(L);
@@ -224,6 +291,9 @@ static int dispatch(lua_State *L, BOOL twoDimensional) {
             [encoder setComputePipelineState:state];
             for (int slot = 0; slot < SlotCount; slot++) {
                 DispatchInput input = inputs[slot];
+                if (pipeline->slots[slot].type == SlotIntersectionTable)
+                    [encoder setIntersectionFunctionTable:(__bridge id<MTLIntersectionFunctionTable>)pipeline->intersectionTable->object
+                                            atBufferIndex:slot];
                 if (input.texture) [encoder setTexture:(__bridge id<MTLTexture>)input.texture atIndex:slot];
                 if (input.accelerationStructure) {
                     for (id<MTLAccelerationStructure> mesh in (__bridge NSArray *)input.instancedMeshes)

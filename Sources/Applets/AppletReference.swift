@@ -192,7 +192,7 @@ public nonisolated enum AppletReference {
         in a compute kernel and pass the scene at [n] in the buffer table. Hit primitive IDs follow triangle order.
 
         For moving ray-traced objects, build `scene = metal.makeInstanceAccelerationStructure(meshes, transforms)`
-        during setup. Supply a dense array of 1–4096 triangle mesh handles. Multiple entries may share a mesh.
+        during setup. Supply a dense array of 1–4096 triangle or bounding-box handles. Multiple entries may share a mesh.
         Pack 12 little-endian float32 values per instance, three per column in X, Y, Z, translation order.
         Between passes, call `metal.refitInstances(scene, transforms)` with a complete pose in the original order.
         This costs one live pass and retains descriptor and scratch storage within the buffer budget.
@@ -204,6 +204,13 @@ public nonisolated enum AppletReference {
         count and order. After a kernel writes finite positions, call `metal.refitTriangles(mesh)` between passes.
         Before tracing each enclosing instance scene, call `metal.refitInstances(scene, transforms)` even when
         its transforms are unchanged. Each refit uses one pass and charges scratch to the shared buffer budget.
+
+        For procedural ray tracing, build `metal.makeBoundingBoxAccelerationStructure(packedBoxes)` during setup.
+        Each 24-byte record holds finite float32 XYZ minima then maxima. Pass the structure directly to a compute
+        kernel or instance it alongside triangles. Compile `metal.makeComputePipelineState(source, kernel, hitFunction)`
+        with an MSL bounding-box intersection function and matching intersection_function_table in the kernel.
+        LuaMetal binds that table automatically. Leave its slot out of the Lua buffer table. Pass the table to
+        the MSL intersector and return an accepted distance within the current ray interval for each shape hit.
 
         For GPU-selected instance counts create `draw = metal.makeIndirectDraw(vertexStart, vertexCount, maxInstances)`.
         Between passes call `metal.updateIndirectDraw(draw, counts, byteOffset)` after the culling kernel.

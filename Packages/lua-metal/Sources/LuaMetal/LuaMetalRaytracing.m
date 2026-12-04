@@ -79,3 +79,41 @@ int refitTriangles(lua_State *L) {
         return updateTriangleMesh(context, mesh, storage, NULL, 0, work);
     });
 }
+
+int makeBoundingBoxAccelerationStructure(lua_State *L) {
+    Context *context = lua_touserdata(L, lua_upvalueindex(1));
+    if (context->frameCommand || context->rendering)
+        return luaL_error(L, "build Metal bounding box acceleration structures outside a frame or pass");
+    luaL_checktype(L, 1, LUA_TSTRING);
+    size_t length;
+    const char *bytes = lua_tolstring(L, 1, &length);
+    const size_t stride = 6 * sizeof(float);
+    luaL_argcheck(L, length && length <= (4 << 20) && length % stride == 0,
+                  1, "expected complete packed bounding boxes up to 4 MiB");
+    for (size_t offset = 0; offset < length; offset += stride) {
+        float bounds[6];
+        memcpy(bounds, bytes + offset, stride);
+        for (size_t axis = 0; axis < 3; axis++)
+            luaL_argcheck(L, isfinite(bounds[axis]) && isfinite(bounds[axis + 3]) &&
+                          bounds[axis] <= bounds[axis + 3], 1, "expected finite, ordered bounding box limits");
+    }
+
+    MetalHandle *handle = newHandle(L, BOX_STRUCTURE, sizeof(*handle));
+    return runAccelerationUpdate(L, context, 1, ^NSString *(MetalHandle *work) {
+        id<MTLDevice> device = queueFor(context).device;
+        if (!device.supportsRaytracing) return @"Metal ray tracing is unavailable";
+        if (accelerationAllocationCost(length) > ResourceBudget - context->bufferBytes) return accelerationBudgetExceeded;
+        id<MTLBuffer> boxes = [device newBufferWithBytes:bytes length:length options:MTLResourceStorageModeShared];
+        if (!boxes) return @"Unable to allocate Metal bounding boxes";
+        MTLAccelerationStructureBoundingBoxGeometryDescriptor *geometry =
+            [MTLAccelerationStructureBoundingBoxGeometryDescriptor descriptor];
+        geometry.boundingBoxBuffer = boxes;
+        geometry.boundingBoxCount = length / stride;
+        geometry.boundingBoxStride = stride;
+        geometry.intersectionFunctionTableOffset = ProceduralFunctionIndex;
+        geometry.opaque = NO;
+        MTLPrimitiveAccelerationStructureDescriptor *descriptor = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
+        descriptor.geometryDescriptors = @[geometry];
+        return encodeAccelerationStructure(context, handle, descriptor, boxes, work);
+    });
+}

@@ -1281,6 +1281,8 @@ int luaopen_metal(lua_State *L) {
     lua_pop(L, 1);
     metatable(L, PIPELINE, releasePipeline);
     metatable(L, COMPUTE_PIPELINE, releaseHandle);
+    metatable(L, INTERSECTION_TABLE, releaseHandle);
+    metatable(L, BOX_STRUCTURE, releaseHandle);
     metatable(L, TRIANGLE_STRUCTURE, releaseHandle);
     metatable(L, INSTANCE_STRUCTURE, releaseInstanceScene);
     metatable(L, ACCELERATION_WORK, releaseHandle);
@@ -1325,6 +1327,7 @@ int luaopen_metal(lua_State *L) {
     lua_rawsetp(L, LUA_REGISTRYINDEX, &contextKey);
     const luaL_Reg functions[] = {
         {"supportsRaytracing", supportsRaytracing}, {"makeTriangleAccelerationStructure", makeTriangleAccelerationStructure},
+        {"makeBoundingBoxAccelerationStructure", makeBoundingBoxAccelerationStructure},
         {"makeInstanceAccelerationStructure", makeInstanceAccelerationStructure}, {"refitInstances", refitInstances}, {"refitTriangles", refitTriangles},
         {"supportsMeshShaders", supportsMesh}, {"makeMeshPipelineState", makeMeshPipeline},
         {"makeIndirectDraw", makeIndirectDraw}, {"updateIndirectDraw", updateIndirectDraw},
