@@ -1,6 +1,6 @@
 # lua-metal
 
-A native Lua 5.4 module for offscreen and host-driven live rendering on macOS 15 and later. It uses the system Metal device. Pipelines, buffers, textures, samplers, and render encoders are Lua userdata.
+A native Lua 5.4 module for offscreen and host-driven live rendering on macOS 15 and later. It uses the system Metal device. Pipelines, buffers, textures, samplers, acceleration structures, and render encoders are Lua userdata.
 
 For a standard Lua 5.4 interpreter, run `make` in this directory, then run `local metal = require("metal")` from that directory. Swift and Objective-C hosts can link the SwiftPM product `LuaMetal` and register `luaopen_metal` with their own Lua 5.4 state. The private headers match stock Lua 5.4.8 with its default number types. The host supplies the interpreter. Applets already have a global `metal` module.
 
@@ -180,6 +180,24 @@ end)
 For a buffer binding, supply at least one complete MSL record per dispatched thread. Kernels are responsible for keeping their accesses in range. Compute buffers are initialized once from Lua and updated on the GPU. Use ordinary buffers for Lua `buffer:write` and index data. Both kinds share the same allocation limits.
 
 Call `metal.compute` between passes. In a live frame it consumes one pass and runs in submission order on the same command buffer as presentation. If the host discards the frame before submission, its kernels never update the buffers. Outside a live frame the call waits for completion, so standalone Lua can use the same kernel followed by `metal.render`.
+
+## Ray-traced reflections
+
+[MirrorGallery.lua](Examples/MirrorGallery.lua) reflects three interlocking rings that stand behind a moving camera. Each pixel inside the arched mirror launches one reflected ray. The kernel uses the closest hit’s primitive ID to look up that triangle’s normal and material.
+
+```lua
+if metal.supportsRaytracing() then
+    -- Three float3 vertices per triangle, in world coordinates.
+    local vertices = string.pack("<fffffffff", -1,-1,1, 1,-1,1, 0,1,1)
+    local scene = metal.makeTriangleAccelerationStructure(vertices)
+    -- In the frame callback, with a compiled kernel and a writable color texture:
+    -- metal.compute2D(trace, width, height, {[0] = scene}, {[0] = color})
+end
+```
+
+Check `metal.supportsRaytracing()` on the rendering device before building a scene. Supply a nonempty string of tightly packed little-endian float32 XYZ positions, 36 bytes per triangle and up to 4 MiB total. All coordinates must be finite. The constructor builds one immutable primitive acceleration structure synchronously outside any frame or pass. Triangle order determines the zero-based primitive ID.
+
+Declare `metal::raytracing::primitive_acceleration_structure scene [[buffer(0)]]` in the MSL kernel and supply the handle at that slot in either compute dispatch API. The scene belongs to the Metal context that created it. The 32 MiB buffer budget covers the structure, vertex staging, and build scratch together at peak. Only the structure stays charged after construction. A live frame keeps each bound structure alive until the host releases the frame.
 
 ## GPU-driven indirect drawing
 

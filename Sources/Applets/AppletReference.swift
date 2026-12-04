@@ -185,6 +185,12 @@ public nonisolated enum AppletReference {
         an instance stream for the next draw. Use ordinary buffers for index data and Lua writes.
         Outside a frame a dispatch waits for completion. Discarding an unsubmitted live frame discards its kernels.
 
+        For ray-traced reflections, check `metal.supportsRaytracing()` and build an immutable scene outside a frame
+        with `scene = metal.makeTriangleAccelerationStructure(packedVertices)`. Supply three packed float32 XYZ
+        vertices per triangle (36 little-endian bytes), up to 4 MiB of finite coordinates. The structure, vertex
+        staging, and scratch share the 32 MiB buffer budget. Use a primitive_acceleration_structure at [[buffer(n)]]
+        in a compute kernel and pass the scene at [n] in the buffer table. Hit primitive IDs follow triangle order.
+
         For GPU-selected instance counts create `draw = metal.makeIndirectDraw(vertexStart, vertexCount, maxInstances)`.
         Between passes call `metal.updateIndirectDraw(draw, counts, byteOffset)` after the culling kernel.
         The GPU reads an aligned uint32 from the compute buffer (offset defaults to zero) and clamps it to maxInstances.

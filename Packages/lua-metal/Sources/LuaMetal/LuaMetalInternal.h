@@ -6,6 +6,7 @@
 #define PIPELINE "lua-metal.pipeline"
 #define COMPUTE_PIPELINE "lua-metal.compute-pipeline"
 #define BUFFER "lua-metal.buffer"
+#define TRIANGLE_STRUCTURE "lua-metal.triangle-structure"
 #define INDIRECT_DRAW "lua-metal.indirect-draw"
 #define BUFFER_STORAGE "lua-metal.buffer-storage"
 #define TEXTURE "lua-metal.texture"
@@ -54,6 +55,8 @@ void pinStorageInTable(lua_State *L, int table, int version, BufferStorage *stor
 void pinFrameResources(lua_State *L, Context *context);
 void checkResourceOwner(lua_State *L, int handle, Context *context);
 void checkPipelineBudget(lua_State *L, Context *context);
+int supportsRaytracing(lua_State *L);
+int makeTriangleAccelerationStructure(lua_State *L);
 int makeComputePipeline(lua_State *L);
 int compute(lua_State *L);
 int compute2D(lua_State *L);
