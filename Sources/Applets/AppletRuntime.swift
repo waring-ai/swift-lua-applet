@@ -1,0 +1,642 @@
+import Foundation
+import LuaSandbox
+
+/// What one round trip into an applet's script produced.
+nonisolated struct AppletStep: Sendable {
+    /// The interface `render()` described, or nil when it failed.
+    var tree: AppletNode?
+    /// Values for controls drawn for the first time. They never replace what a control holds.
+    var initialValues: [String: AppletValue] = [:]
+    /// Values the script set with `ui.set`, or by rendering a control with a new `value`.
+    /// `.null` resets a control.
+    var writes: [String: AppletValue] = [:]
+    var log: [AppletLogLine] = []
+    var problem: AppletProblem?
+    /// Runs a handler asked for, in the order it asked.
+    var queuedRuns: [AppletRun] = []
+    /// Runs a handler asked to stop, by id.
+    var cancelledRuns: [Int] = []
+    /// The interpreter is gone: nothing more can run until the script is loaded again.
+    var isDead = false
+}
+
+/// One applet's Lua interpreter, on a thread of its own.
+///
+/// It holds no interface state between steps. The session hands it the controls' current values
+/// with every step and gets back the new tree and whatever the script changed, so the main
+/// actor never waits on a script and a script never touches a view.
+nonisolated final class AppletRuntime: @unchecked Sendable {
+    static let limits = LuaLimits(memoryBytes: 32 << 20, instructions: 20_000_000, seconds: 2, maxDepth: 80, maxValues: 60_000)
+    /// How long a step may take before its caller gives up. Lua's own limits stop a script in
+    /// about two seconds; this is for the C library calls the instruction hook cannot interrupt.
+    static let watchdogSeconds = 10.0
+    static let maxLogLines = 200
+    static let maxLogLineLength = 2_000
+
+    private var stateStore: AppletStateStore
+    private let files: AppletFiles
+    private let capabilities: AppletCapabilities
+    private let configure: AppletConfiguration
+    private let limits: LuaLimits
+    private let watchdog: Double
+    private let thread: LuaThread
+    private let lock = NSLock()
+    // Guarded by `lock`: read off the thread to cancel.
+    private var running: LuaState?
+    private var abandoned = false
+    // Confined to `thread`.
+    private var lua: LuaState?
+    private var values: [String: AppletValue] = [:]
+    private var writes: [String: AppletValue] = [:]
+    private var log: [AppletLogLine] = []
+    private var kinds: [String: AppletNode.Kind] = [:]
+    private var given: [String: AppletValue] = [:]
+    private var rendering = false
+    /// True while a handler or a run's `on_done` runs: the only times a script may start or stop a run.
+    private var handling = false
+    private var snapshot = AppletRunSnapshot()
+    private var queuedRuns: [AppletRun] = []
+    private var cancelledRuns: [Int] = []
+
+    /// `capabilities` decides what the script may run, and so which run functions it has.
+    init(
+        files: AppletFiles,
+        stateStore: AppletStateStore,
+        capabilities: AppletCapabilities = [],
+        configure: @escaping AppletConfiguration = { _ in },
+        limits: LuaLimits = AppletRuntime.limits,
+        watchdogSeconds: Double = AppletRuntime.watchdogSeconds
+    ) {
+        self.stateStore = stateStore
+        self.configure = configure
+        self.files = files
+        self.capabilities = capabilities
+        self.limits = limits
+        watchdog = watchdogSeconds
+        thread = LuaThread(name: "Lua applet")
+    }
+
+    // MARK: - Steps
+
+    /// Starts a fresh interpreter, runs the script's top level, and renders.
+    func load(script: String, values: [String: AppletValue], runs: AppletRunSnapshot) async -> AppletStep {
+        await perform { $0.loadOnThread(script, values: values, runs: runs) }
+    }
+
+    /// Runs the handler for `event`, if there is one, then renders.
+    func step(_ event: AppletEvent?, values: [String: AppletValue], runs: AppletRunSnapshot) async -> AppletStep {
+        await perform { $0.stepOnThread(event, values: values, runs: runs) }
+    }
+
+    /// Runs the `on_done` the script gave the run `id`, if it gave one, then renders.
+    func finish(run id: Int, values: [String: AppletValue], runs: AppletRunSnapshot) async -> AppletStep {
+        await perform { $0.finishOnThread(id, values: values, runs: runs) }
+    }
+
+    /// Stops whatever is running and lets the interpreter go.
+    func shutdown() {
+        cancel()
+        thread.async { [self] in
+            lua = nil
+            setRunning(nil)
+        }
+    }
+
+    /// The compile error in `script`, or nil. Runs nothing.
+    static func syntaxProblem(in script: String) async -> String? {
+        await syntaxThread.run { LuaState.syntaxError(in: script, name: "applet")?.message }
+    }
+
+    private static let syntaxThread = LuaThread(name: "Lua applet syntax")
+
+    private func perform(_ work: @escaping @Sendable (AppletRuntime) -> AppletStep) async -> AppletStep {
+        let stopped = AppletStep(
+            problem: AppletProblem(kind: .stopped, message: "The applet stopped responding and was shut down. Reload it to run it again."),
+            isDead: true
+        )
+        guard !lock.withLock({ abandoned }) else { return stopped }
+        return await withCheckedContinuation { continuation in
+            let once = Once(continuation)
+            thread.async { [self] in _ = once.resume(work(self)) }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + watchdog) { [weak self] in
+                // Still running after this long means a C library call the hook cannot reach.
+                // Answer the caller and leave the thread to finish on its own.
+                if once.resume(stopped) { self?.abandon() }
+            }
+        }
+    }
+
+    private func abandon() {
+        lock.withLock { abandoned = true }
+        cancel()
+    }
+
+    private func cancel() {
+        lock.withLock { running }?.cancel()
+    }
+
+    private func setRunning(_ state: LuaState?) {
+        lock.withLock { running = state }
+    }
+
+    /// Resumes a continuation for whichever of the step and the watchdog gets there first.
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<AppletStep, Never>?
+
+        init(_ continuation: CheckedContinuation<AppletStep, Never>) {
+            self.continuation = continuation
+        }
+
+        func resume(_ step: AppletStep) -> Bool {
+            let waiting = lock.withLock {
+                defer { continuation = nil }
+                return continuation
+            }
+            waiting?.resume(returning: step)
+            return waiting != nil
+        }
+    }
+
+    // MARK: - On the thread
+
+    private func loadOnThread(_ script: String, values: [String: AppletValue], runs: AppletRunSnapshot) -> AppletStep {
+        begin(values, runs: runs)
+        lua = nil
+        kinds = [:]
+        given = [:]
+        do {
+            let state = try LuaState(limits: limits)
+            register(on: state)
+            try state.run(AppletPrelude.source, name: "applets")
+            setRunning(state)
+            try configure(state)
+            lua = state
+            try state.run(script, name: "applet")
+        } catch {
+            lua = nil
+            setRunning(nil)
+            return AppletStep(writes: writes, log: log, problem: problem(error, .load), isDead: true)
+        }
+        return renderOnThread(after: nil)
+    }
+
+    private func stepOnThread(
+        _ event: AppletEvent?,
+        values: [String: AppletValue],
+        runs: AppletRunSnapshot
+    ) -> AppletStep {
+        handleOnThread(values: values, runs: runs) { lua in
+            guard let event else { return }
+            try lua.call("__applet_dispatch", [
+                .string(event.elementID), .string(event.name), self.luaValue(event.value, for: event.elementID),
+            ])
+        }
+    }
+
+    private func finishOnThread(_ id: Int, values: [String: AppletValue], runs: AppletRunSnapshot) -> AppletStep {
+        handleOnThread(values: values, runs: runs) { lua in
+            try lua.call("__applet_run_finished", [.integer(Int64(id))])
+        }
+    }
+
+    /// Runs `handler` as a handler, which may write files and start runs, then renders.
+    private func handleOnThread(
+        values: [String: AppletValue],
+        runs: AppletRunSnapshot,
+        _ handler: (LuaState) throws -> Void
+    ) -> AppletStep {
+        guard let lua else {
+            return AppletStep(problem: AppletProblem(kind: .load, message: "The applet is not loaded."), isDead: true)
+        }
+        begin(values, runs: runs)
+        var failure: AppletProblem?
+        handling = true
+        do {
+            try handler(lua)
+        } catch {
+            failure = problem(error, .handler)
+        }
+        handling = false
+        return renderOnThread(after: failure)
+    }
+
+    private func begin(_ values: [String: AppletValue], runs: AppletRunSnapshot) {
+        self.values = values
+        snapshot = runs
+        writes = [:]
+        log = []
+        queuedRuns = []
+        cancelledRuns = []
+    }
+
+    private func renderOnThread(after failure: AppletProblem?) -> AppletStep {
+        guard let lua else { return AppletStep(problem: failure, isDead: true) }
+        rendering = true
+        defer { rendering = false }
+        do {
+            let tree = try Self.node(from: try lua.call("__applet_render").first ?? .nil)
+            var initial: [String: AppletValue] = [:]
+            var kinds: [String: AppletNode.Kind] = [:]
+            var given: [String: AppletValue] = [:]
+            for node in tree.flattened {
+                kinds[node.id] = node.kind
+                guard let start = Self.initialValue(for: node) else { continue }
+                given[node.id] = start
+                if values[node.id] == nil {
+                    initial[node.id] = start
+                    values[node.id] = start
+                } else if let before = self.given[node.id], before != start, writes[node.id] == nil {
+                    // The script drew this control with a different value than last time: the
+                    // data behind it changed, so the control follows.
+                    writes[node.id] = start
+                    values[node.id] = start
+                }
+            }
+            self.kinds = kinds
+            self.given = given
+            return AppletStep(
+                tree: tree,
+                initialValues: initial,
+                writes: writes,
+                log: log,
+                problem: failure,
+                queuedRuns: queuedRuns,
+                cancelledRuns: cancelledRuns,
+                isDead: isCancelled
+            )
+        } catch {
+            return AppletStep(
+                writes: writes,
+                log: log,
+                problem: failure ?? problem(error, .render),
+                queuedRuns: queuedRuns,
+                cancelledRuns: cancelledRuns,
+                isDead: isCancelled
+            )
+        }
+    }
+
+    private var isCancelled: Bool { lock.withLock { abandoned } }
+
+    private func problem(_ error: Error, _ kind: AppletProblem.Kind) -> AppletProblem {
+        guard let error = error as? LuaError else {
+            return AppletProblem(kind: kind, message: error.localizedDescription)
+        }
+        return AppletProblem(kind: error.isStop || error.kind == .memory ? .stopped : kind, message: error.message)
+    }
+
+    // MARK: - Host functions
+
+    private func register(on lua: LuaState) {
+        lua.register("get", in: "__host") { [unowned self] arguments in
+            guard let id = arguments.first?.stringValue, let value = self.values[id] else { return [.nil] }
+            return [self.luaValue(value, for: id)]
+        }
+        lua.register("set", in: "__host") { [unowned self] arguments in
+            guard let id = arguments.first?.stringValue else {
+                throw LuaError(kind: .host, message: "ui.set needs an element id")
+            }
+            guard let value = AppletValue(lua: arguments.count > 1 ? arguments[1] : .nil) else {
+                throw LuaError(kind: .host, message: "ui.set takes text, a number, true, false or nil")
+            }
+            self.values[id] = value == .null ? nil : value
+            self.writes[id] = value
+            return []
+        }
+        lua.register("log", in: "__host") { [unowned self] arguments in
+            self.record(arguments.first?.stringValue ?? "")
+            return []
+        }
+        lua.register("state_read", in: "__host") { [unowned self] arguments in
+            [try self.stateStore.read(Self.stateKey(arguments))]
+        }
+        lua.register("state_write", in: "__host") { [unowned self] arguments in
+            guard !self.rendering else {
+                throw LuaError(kind: .host, message: "Set State during load or in a handler, outside render().")
+            }
+            let key = try Self.stateKey(arguments)
+            try self.stateStore.write(arguments[1], for: key)
+            return []
+        }
+        registerFiles(on: lua)
+        registerRuns(on: lua)
+    }
+
+    private static func stateKey(_ arguments: [LuaValue]) throws -> String {
+        guard let key = arguments.first?.stringValue, !key.isEmpty else {
+            throw LuaError(kind: .host, message: "A State key must be a nonempty string.")
+        }
+        return key
+    }
+
+    /// The `fs` and `json` functions. Reading is allowed anywhere a script runs; writing only from a handler, so
+    /// that drawing the interface never changes the project.
+    private func registerFiles(on lua: LuaState) {
+        lua.register("read", in: "__host") { [unowned self] arguments in
+            let path = try Self.path(arguments, function: "fs.read")
+            return [try self.files.read(path).map(LuaValue.string) ?? .nil]
+        }
+        lua.register("read_json", in: "__host") { [unowned self] arguments in
+            let path = try Self.path(arguments, function: "fs.read_json")
+            guard let text = try self.files.read(path) else { return [.nil] }
+            return [try Self.naming(path) { try AppletData.decodeJSON(text) }]
+        }
+        lua.register("read_csv", in: "__host") { [unowned self] arguments in
+            let path = try Self.path(arguments, function: "fs.read_csv")
+            guard let text = try self.files.read(path) else { return [.nil] }
+            let separator = arguments.count > 1 ? arguments[1].stringValue?.first : nil
+            return [try Self.naming(path) {
+                try AppletData.decodeCSV(text, separator: separator ?? ",", maxCells: AppletFiles.maxCells)
+            }]
+        }
+        lua.register("exists", in: "__host") { [unowned self] arguments in
+            [.bool(try self.files.exists(try Self.path(arguments, function: "fs.exists")))]
+        }
+        lua.register("list", in: "__host") { [unowned self] arguments in
+            let entries = try self.files.list(arguments.first?.stringValue ?? "")
+            return [.table(LuaTable(array: entries.map { entry in
+                .table(LuaTable(fields: [
+                    "name": .string(entry.name),
+                    "path": .string(entry.path),
+                    "is_dir": .bool(entry.isDirectory),
+                    "size": .integer(Int64(entry.size)),
+                    "modified": .integer(Int64(entry.modified)),
+                ]))
+            }))]
+        }
+        lua.register("write", in: "__host") { [unowned self] arguments in
+            try self.refuseWhileRendering("fs.write")
+            let path = try Self.path(arguments, function: "fs.write")
+            guard arguments.count > 1, let text = arguments[1].stringValue else {
+                throw LuaError(kind: .host, message: "fs.write needs the text to write after the path")
+            }
+            try self.files.write(text, to: path)
+            return []
+        }
+        lua.register("write_json", in: "__host") { [unowned self] arguments in
+            try self.refuseWhileRendering("fs.write_json")
+            let path = try Self.path(arguments, function: "fs.write_json")
+            let text = try AppletData.encodeJSON(arguments.count > 1 ? arguments[1] : .nil, pretty: true)
+            try self.files.write(text + "\n", to: path)
+            return []
+        }
+        lua.register("json_decode", in: "__host") { arguments in
+            guard let text = arguments.first?.stringValue else {
+                throw LuaError(kind: .host, message: "json.decode needs JSON text")
+            }
+            return [try AppletData.decodeJSON(text)]
+        }
+        lua.register("json_encode", in: "__host") { arguments in
+            [.string(try AppletData.encodeJSON(arguments.first ?? .nil, pretty: false))]
+        }
+    }
+
+    /// Exposes only the functions granted by the host. Their closures enforce handler-only execution.
+    private func registerRuns(on lua: LuaState) {
+        lua.register("functions", in: "__host") { [capabilities] _ in
+            [.table(LuaTable(array: capabilities.map { function in
+                .table(LuaTable(fields: ["module": .string(function.module), "name": .string(function.name)]))
+            }))]
+        }
+        for (index, function) in capabilities.enumerated() {
+            let name = "\(function.module).\(function.name)"
+            lua.register("start_\(index + 1)", in: "__host") { [unowned self] arguments in
+                try self.refuseOutsideHandlers(name)
+                let value = try Self.source(arguments, function: name, what: function.argument)
+                if function.requiresFile, try !self.files.exists(value) {
+                    throw LuaError(kind: .host, message: "\(name): there is no \(value) in the project's files")
+                }
+                let request = AppletRunRequest(function: function, value: value)
+                let id = try self.queue(request, timeout: arguments, function: name)
+                return [.integer(Int64(id))]
+            }
+        }
+        lua.register("run_get", in: "__host") { [unowned self] arguments in
+            guard let id = arguments.first?.doubleValue, let run = self.snapshot.runs[Int(id)] else { return [.nil] }
+            return [run.luaValue]
+        }
+        lua.register("run_list", in: "__host") { [unowned self] _ in
+            let newestFirst = self.snapshot.runs.values.sorted { $0.id > $1.id }
+            return [.table(LuaTable(array: newestFirst.map(\.luaValue)))]
+        }
+        lua.register("run_busy", in: "__host") { [unowned self] _ in
+            [.bool(self.snapshot.runs.values.contains { !$0.isFinished })]
+        }
+        lua.register("run_cancel", in: "__host") { [unowned self] arguments in
+            try self.refuseOutsideHandlers("runs.cancel")
+            guard let id = arguments.first?.doubleValue else {
+                throw LuaError(kind: .host, message: "runs.cancel needs the id a run was started with")
+            }
+            guard let run = self.snapshot.runs[Int(id)], !run.isFinished else { return [.bool(false)] }
+            self.cancelledRuns.append(run.id)
+            self.snapshot.runs[run.id]?.state = .cancelled
+            return [.bool(true)]
+        }
+    }
+
+    /// Adds a run to those the session will start, and returns its id.
+    private func queue(_ request: AppletRunRequest, timeout arguments: [LuaValue], function: String) throws -> Int {
+        let active = snapshot.runs.values.filter { !$0.isFinished }.count
+        guard active < AppletRun.maxActive else {
+            throw LuaError(
+                kind: .host,
+                message: "\(function): \(active) runs are already waiting or running; wait for one to finish"
+            )
+        }
+        var timeout = AppletRun.defaultTimeout
+        if arguments.count > 1, !arguments[1].isNil {
+            guard let seconds = arguments[1].doubleValue, seconds.isFinite, seconds > 0 else {
+                throw LuaError(kind: .host, message: "\(function): timeout must be a number of seconds")
+            }
+            timeout = min(max(.seconds(1), .seconds(seconds)), AppletRun.maximumTimeout)
+        }
+        let run = AppletRun(id: snapshot.nextID, request: request, timeout: timeout)
+        snapshot.nextID += 1
+        snapshot.runs[run.id] = run
+        queuedRuns.append(run)
+        return run.id
+    }
+
+    private func refuseOutsideHandlers(_ function: String) throws {
+        guard handling else {
+            throw LuaError(
+                kind: .host,
+                message: "\(function) works only in a handler such as on_tap, not in render() or as the script loads"
+            )
+        }
+    }
+
+    /// The text argument a function was handed first.
+    private static func source(_ arguments: [LuaValue], function: String, what: String) throws -> String {
+        guard let source = arguments.first?.stringValue, !source.isEmpty else {
+            throw LuaError(kind: .host, message: "\(function) needs \(what) first")
+        }
+        guard source.utf8.count <= AppletRun.maxSourceBytes else {
+            throw LuaError(
+                kind: .host,
+                message: "\(function) takes at most \(AppletRun.maxSourceBytes >> 10) KB; put longer ones in a script"
+            )
+        }
+        return source
+    }
+
+    private func refuseWhileRendering(_ function: String) throws {
+        guard !rendering else {
+            throw LuaError(kind: .host, message: "\(function) cannot run inside render(); write files from a handler such as on_tap")
+        }
+    }
+
+    private func record(_ text: String) {
+        guard log.count < Self.maxLogLines else { return }
+        log.append(AppletLogLine(date: Date(), text: String(text.prefix(Self.maxLogLineLength))))
+    }
+
+    /// A control's value as the script should see it: a stepper's whole numbers are integers,
+    /// so they print as `3`, while a slider is always a float.
+    private func luaValue(_ value: AppletValue, for id: String) -> LuaValue {
+        switch value {
+        case .null: .nil
+        case .bool(let value): .bool(value)
+        case .string(let value): .string(value)
+        case .number(let value):
+            kinds[id] != .slider && value == value.rounded() && abs(value) < 1e15 ? .integer(Int64(value)) : .number(value)
+        }
+    }
+
+    // MARK: - Conversions
+
+    private static func path(_ arguments: [LuaValue], function: String) throws -> String {
+        guard let path = arguments.first?.stringValue else {
+            throw LuaError(kind: .host, message: "\(function) needs a file path first")
+        }
+        return path
+    }
+
+    /// Runs `work`, putting the file's path in front of what it throws.
+    private static func naming<T>(_ path: String, _ work: () throws -> T) throws -> T {
+        do {
+            return try work()
+        } catch let error as LuaError {
+            throw LuaError(kind: error.kind, message: "\(path): \(error.message)")
+        }
+    }
+
+    /// The tree the prelude handed back, as the view's model. Unknown settings are kept: the
+    /// view ignores what it does not understand.
+    static func node(from value: LuaValue) throws -> AppletNode {
+        guard let table = value.tableValue,
+              let id = table.fields["id"]?.stringValue,
+              let kind = table.fields["kind"]?.stringValue.flatMap(AppletNode.Kind.init(rawValue:)) else {
+            throw LuaError(kind: .host, message: "render() must return an element made with ui.*")
+        }
+        var node = AppletNode(id: id, kind: kind)
+        for (key, raw) in table.fields["props"]?.tableValue?.fields ?? [:] {
+            if let value = AppletValue(lua: raw) { node.props[key] = value }
+        }
+        node.handlers = Set(table.fields["handlers"]?.tableValue?.array.compactMap(\.stringValue) ?? [])
+        node.options = (table.fields["options"]?.tableValue?.array ?? []).compactMap { entry in
+            if let fields = entry.tableValue?.fields {
+                guard let value = fields["value"].flatMap(AppletValue.init(lua:)) else { return nil }
+                return AppletNode.Option(value: value, label: fields["label"].flatMap(AppletValue.init(lua:))?.text ?? value.text)
+            }
+            return AppletValue(lua: entry).map { AppletNode.Option(value: $0, label: $0.text) }
+        }
+        node.children = try (table.fields["children"]?.tableValue?.array ?? []).map(node(from:))
+        if kind.isMark {
+            let names = table.fields["names"]?.tableValue?.array
+            let ys = table.fields["ys"]?.tableValue?.array ?? []
+            for (index, x) in (table.fields["xs"]?.tableValue?.array ?? []).enumerated() where index < ys.count {
+                guard let x = AppletChartValue(lua: x), let y = AppletChartValue(lua: ys[index]) else { continue }
+                let series = names.flatMap { index < $0.count ? $0[index].stringValue : nil }
+                node.points.append(AppletChartPoint(x: x, y: y, series: series))
+            }
+        }
+        if kind == .chart {
+            node.palette = table.fields["colors"]?.tableValue?.array.compactMap(\.stringValue) ?? []
+            node.tints = (table.fields["tints"]?.tableValue?.fields ?? [:]).compactMapValues(\.stringValue)
+            try AppletChart.resolve(&node)
+        }
+        if kind == .canvas {
+            guard let source = node.string("shader"), !source.isEmpty, source.utf8.count <= 65536 else {
+                throw LuaError(kind: .host, message: "ui.canvas '\(id)' needs shader = Metal source (1–65536 bytes)")
+            }
+            if let count = node.props["vertices"] {
+                guard let n = count.number, (3...65535).contains(n), n.truncatingRemainder(dividingBy: 3) == 0 else {
+                    throw LuaError(kind: .host, message: "vertices on ui.canvas '\(id)' must be a multiple of 3 from 3 to 65535")
+                }
+            }
+            guard node.children.isEmpty else {
+                throw LuaError(kind: .host, message: "ui.canvas '\(id)' takes no children")
+            }
+        }
+        if kind == .grid {
+            // Checked here so that widths the grid cannot use fail the render and say why.
+            _ = try AppletGrid.tracks(node.props["columns"], of: id)
+        }
+        if kind == .table {
+            let columns = (table.fields["children"]?.tableValue?.array ?? []).map {
+                ($0.tableValue?.fields["cells"]?.tableValue?.array ?? []).map(cell)
+            }
+            node.rows = (table.fields["keys"]?.tableValue?.array ?? []).enumerated().map { index, key in
+                AppletTableRow(id: index, key: cell(key), cells: columns.map { index < $0.count ? $0[index] : .null })
+            }
+            // A column of nothing but numbers lines them up on the right unless the script chose.
+            for (index, cells) in columns.enumerated() where node.children[index].props["align"] == nil {
+                let numbers = cells.filter { $0.number != nil }.count
+                if numbers > 0, numbers == cells.filter({ $0 != .null }).count {
+                    node.children[index].props["align"] = .string("trailing")
+                }
+            }
+        }
+        return node
+    }
+
+    /// One table cell. The prelude writes `false` where a row had no value.
+    private static func cell(_ value: LuaValue) -> AppletValue {
+        guard let value = AppletValue(lua: value), value != .bool(false) else { return .null }
+        return value
+    }
+
+    /// What a control holds before anyone touches it: its `value` setting, or the kind's own
+    /// starting point. Nil for elements that hold no value.
+    static func initialValue(for node: AppletNode) -> AppletValue? {
+        let given = node.props["value"]
+        switch node.kind {
+        case .textfield, .texteditor: return .string(given.map(\.text) ?? "")
+        case .toggle: return .bool(given?.bool ?? false)
+        case .slider, .stepper: return .number(given?.number ?? node.number("min") ?? 0)
+        case .picker: return given ?? node.options.first?.value ?? .null
+        case .chart, .table: return node.flag("selectable") ? given ?? .null : nil
+        case .tabs, .sidebar: return given ?? node.tabs.first?.tabKey ?? .null
+        case .disclosure: return .bool(given?.bool ?? false)
+        default: return nil
+        }
+    }
+}
+
+extension AppletChartValue {
+    /// A value as the script plotted it, before its chart has settled the axis types.
+    nonisolated init?(lua value: LuaValue) {
+        switch value {
+        case .integer(let value): self = .number(Double(value))
+        case .number(let value): self = .number(value)
+        case .string(let value): self = .category(value)
+        case .nil, .bool, .table: return nil
+        }
+    }
+}
+
+extension AppletValue {
+    /// Nil for a table: only plain values belong to a control.
+    nonisolated init?(lua value: LuaValue) {
+        switch value {
+        case .nil: self = .null
+        case .bool(let value): self = .bool(value)
+        case .integer(let value): self = .number(Double(value))
+        case .number(let value): self = .number(value)
+        case .string(let value): self = .string(value)
+        case .table: return nil
+        }
+    }
+}

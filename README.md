@@ -1,0 +1,43 @@
+# Swift Lua Applet
+
+Embed native SwiftUI applets described by sandboxed Lua 5.4 scripts. Requires Swift 6.2 and macOS 15 or later.
+
+Add the package in Xcode or SwiftPM:
+
+```swift
+.package(url: "https://github.com/waring-ai/swift-lua-applet.git", branch: "main")
+```
+
+Link `.product(name: "Applets", package: "swift-lua-applet")` for the renderer and session. The separate `LuaSandbox` product exposes the bounded interpreter without SwiftUI.
+
+```swift
+import Applets
+
+let session = AppletSession(script: scriptURL, files: dataDirectory) { lua in
+    lua.register("title", in: "catalog") { _ in [.string("Observations")] }
+}
+
+AppletView(session: session)
+```
+
+The configuration closure runs for each fresh interpreter. Pass the same configuration to
+`AppletInspection.report` to validate scripts with their host bindings. Registered functions execute
+synchronously and are available during load, render, and handlers. Keep them short and grant only
+the access intended for the script.
+
+```lua
+function render()
+  return ui.text{ catalog.title() }
+end
+```
+
+For asynchronous work, pass `capabilities` and an `AppletRunner` to the session. For example,
+`AppletRunFunction(module: "analysis", name: "fit", kind: "fit", argument: "dataset", requiresFile: true)`
+makes `analysis.fit("sample.csv", { on_done = function(run) print(run.output) end })` available in handlers.
+The runner receives the function descriptor, its string argument and a timeout. It implements execution and cancellation.
+The session serializes runs and supplies `runs.get(id)`, `runs.last()`, `runs.list()`, `runs.busy()` and `runs.cancel(id)`.
+
+`AppletReference.text` documents the controls, charts, Metal canvas, persistent state, file functions and execution limits.
+File access is confined to the supplied directory. Call `session.refresh()` after data changes and `await session.reload()` after script changes.
+
+Run `swift test` to exercise the sandbox, renderer models, run lifecycle and script APIs. The vendored Lua sources are covered by LICENSE-Lua.txt.

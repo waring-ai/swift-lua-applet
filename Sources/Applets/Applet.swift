@@ -1,0 +1,205 @@
+import Foundation
+
+/// The value of one control, as both the view and the script see it.
+nonisolated enum AppletValue: Hashable, Sendable {
+    case null
+    case bool(Bool)
+    case number(Double)
+    case string(String)
+
+    var string: String? {
+        if case .string(let value) = self { return value }
+        return nil
+    }
+
+    var bool: Bool? {
+        if case .bool(let value) = self { return value }
+        return nil
+    }
+
+    var number: Double? {
+        if case .number(let value) = self { return value }
+        return nil
+    }
+
+    /// How the value reads in an outline or a log: whole numbers without a fraction.
+    var text: String {
+        switch self {
+        case .null: "nil"
+        case .bool(let value): value ? "true" : "false"
+        case .number(let value): AppletValue.format(value)
+        case .string(let value): value
+        }
+    }
+
+    static func format(_ number: Double) -> String {
+        guard number.isFinite, number == number.rounded(), abs(number) < 1e15 else { return "\(number)" }
+        return String(Int64(number))
+    }
+}
+
+/// One element of an applet's rendered interface. The script builds the tree; the view draws
+/// it with real SwiftUI controls and never interprets Lua itself.
+nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
+    enum Kind: String, CaseIterable, Sendable {
+        case vstack, hstack, zstack, scroll, grid, section, spacer, divider
+        case tabs, sidebar, tab, disclosure, table, column
+        case text, image, progress, badge, canvas
+        case button, textfield, texteditor, toggle, picker, slider, stepper
+        case chart, bar, line, area, point, rule, sector
+
+        /// Kinds whose current value lives in the session and can be read with `ui.get`. Tabs
+        /// and a sidebar hold the tab that is showing, a disclosure whether it is open, and a
+        /// chart or table what the person picked in it, when the script made it selectable.
+        var holdsValue: Bool {
+            switch self {
+            case .textfield, .texteditor, .toggle, .picker, .slider, .stepper, .chart: true
+            case .tabs, .sidebar, .disclosure, .table: true
+            default: false
+            }
+        }
+
+        /// Kinds that draw the applet again whenever their value changes, handler or not, so
+        /// that `render()` can build only what is showing.
+        var rendersOnChange: Bool {
+            switch self {
+            case .chart, .tabs, .sidebar, .disclosure, .table: true
+            default: false
+            }
+        }
+
+        /// Kinds that only mean something inside a chart.
+        var isMark: Bool {
+            switch self {
+            case .bar, .line, .area, .point, .rule, .sector: true
+            default: false
+            }
+        }
+
+        var isContainer: Bool {
+            switch self {
+            case .vstack, .hstack, .zstack, .scroll, .grid, .section, .chart: true
+            case .tabs, .sidebar, .tab, .disclosure, .table: true
+            default: false
+            }
+        }
+    }
+
+    struct Option: Hashable, Sendable {
+        var value: AppletValue
+        var label: String
+    }
+
+    /// The script's id, or a path such as `_0.2.1` when it gave none. Unique within a tree.
+    var id: String
+    var kind: Kind
+    var props: [String: AppletValue] = [:]
+    /// A picker's choices.
+    var options: [Option] = []
+    var children: [AppletNode] = []
+    /// What a chart mark plots, already in its chart's axis types.
+    var points: [AppletChartPoint] = []
+    /// A chart's own series colours, in order, when the script chose them.
+    var palette: [String] = []
+    /// A chart's colour for a series the script named outright.
+    var tints: [String: String] = [:]
+    /// A table's rows. Its columns are its children.
+    var rows: [AppletTableRow] = []
+    /// The events the script handles here: `tap`, `change`, `submit`.
+    var handlers: Set<String> = []
+
+    func string(_ key: String) -> String? { props[key]?.string }
+    func number(_ key: String) -> Double? { props[key]?.number }
+    func flag(_ key: String) -> Bool { props[key]?.bool ?? false }
+
+    /// A whole number the script gave, or nil when it gave none or something no count can be.
+    func integer(_ key: String) -> Int? {
+        number(key).flatMap { $0.isFinite ? Int(max(-1e9, min(1e9, $0))) : nil }
+    }
+
+    /// The element and everything below it, parents first.
+    var flattened: [AppletNode] { [self] + children.flatMap(\.flattened) }
+
+    /// The tabs of a `tabs` or `sidebar` element that the person can see.
+    var tabs: [AppletNode] { children.filter { $0.kind == .tab && !$0.flag("hidden") } }
+
+    /// What a tab is called in its container's value: its `value` setting, or else its title.
+    var tabKey: AppletValue { props["value"] ?? .string(string("label") ?? id) }
+}
+
+/// One row of a table: a cell for each of the table's columns, in their order.
+nonisolated struct AppletTableRow: Identifiable, Hashable, Sendable {
+    /// The row's position in the data, from zero.
+    var id: Int
+    /// What picking the row reports to the script: its value in the table's `key` field, or
+    /// its position from one when the table names none.
+    var key: AppletValue
+    /// `.null` where the data had no value.
+    var cells: [AppletValue]
+}
+
+/// One value on a chart axis.
+nonisolated enum AppletChartValue: Hashable, Sendable {
+    case category(String)
+    case number(Double)
+    case date(Date)
+
+    var label: String {
+        switch self {
+        case .category(let value): value
+        case .number(let value): AppletValue.format(value)
+        case .date(let value): value.formatted(.iso8601.year().month().day())
+        }
+    }
+
+    var number: Double {
+        if case .number(let value) = self { return value }
+        return 0
+    }
+
+    var date: Date {
+        if case .date(let value) = self { return value }
+        return .distantPast
+    }
+}
+
+/// One row a chart mark plots.
+nonisolated struct AppletChartPoint: Hashable, Sendable {
+    var x: AppletChartValue
+    var y: AppletChartValue
+    /// The series the row belongs to, when the mark splits its rows by a column.
+    var series: String?
+    /// What picking this row reports to the script: its value on the chart's category axis
+    /// exactly as the script gave it, or a pie slice's name.
+    var key: AppletValue = .null
+}
+
+/// Something a control did that the script may want to hear about.
+nonisolated struct AppletEvent: Hashable, Sendable {
+    var elementID: String
+    /// `tap`, `change` or `submit`.
+    var name: String
+    var value: AppletValue = .null
+}
+
+/// Why an applet is not showing what its script meant it to.
+public nonisolated struct AppletProblem: Error, Hashable, Sendable {
+    public enum Kind: String, Sendable {
+        /// The script does not compile or failed while loading. Nothing is shown.
+        case load
+        /// `render()` failed. The last good interface stays up.
+        case render
+        /// A handler failed. The interface was rendered again afterwards.
+        case handler
+        /// The script was stopped for running too long or using too much memory.
+        case stopped
+    }
+
+    public var kind: Kind
+    public var message: String
+}
+
+nonisolated struct AppletLogLine: Hashable, Sendable {
+    var date: Date
+    var text: String
+}

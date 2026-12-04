@@ -1,0 +1,301 @@
+import Foundation
+
+/// What an agent needs to write an applet: the elements, the handlers, the file functions, what the script can run,
+/// the limits and complete examples. The host gives it to agents as the body of a skill.
+public nonisolated enum AppletReference {
+    /// Authoring reference for the built-in controls, file access and sandbox limits.
+    public static let text = #"""
+        # Lua applets
+
+        An applet is a Lua 5.4 script that describes an interface using native macOS controls.
+
+        ## Shape of a script
+
+        ```lua
+        local settings = fs.read_json("settings.json") or { resolution = 128 }
+
+        function render()                       -- required; runs after load, after every handler, and when files change
+          local runs = fs.read_csv("results/runs.csv") or {}
+          return ui.vstack{ padding = 16, spacing = 12, align = "leading",
+            ui.text{ #runs .. " runs", font = "headline" },
+            ui.chart{ height = 220, x_label = "Resolution", y_label = "Error",
+              ui.line{ data = runs, x = "resolution", y = "error", symbol = true },
+            },
+            ui.hstack{ spacing = 8,
+              ui.stepper{ "Resolution", id = "resolution", min = 32, max = 1024, step = 32, value = settings.resolution },
+              ui.button{ "Save", id = "save", style = "prominent", on_tap = save },
+            },
+          }
+        end
+
+        function save()
+          settings.resolution = ui.get("resolution")
+          fs.write_json("settings.json", settings)   -- the project's scripts read this file
+        end
+        ```
+
+        - Top-level code runs once when the script loads. Variables keep their values until the script file changes or the
+          project is closed. Use `State` for values that should survive a fresh interpreter.
+        - Read a saved setting with `State.count` (initially `nil`). Assigning `State.count = (State.count or 0) + 1`
+          in a handler saves it immediately. Top-level initialization may also assign. Set a key to `nil` to clear it.
+          Each script path has its own local settings across reloads and app restarts. A renamed script starts fresh.
+          Keys are nonempty UTF-8 strings. Values can be text, finite numbers, booleans, lists or tables with text keys
+          (up to 1 MB per value). Reading a table returns a copy: assign the edited table back to save it.
+        - `render()` must only read. `fs.write` and `fs.write_json` fail inside it.
+        - Handlers run on the person's action; `render()` runs again after each one.
+        - When a file in the project changes, the applet renders again by itself, so it follows results as scripts write
+          them. When the script file changes, the applet starts over with the new script.
+
+        ## Elements
+
+        Build elements with `ui.<kind>{ ... }`. Children and the main text go in the list part; settings are named.
+        `false` and `nil` children are skipped, so `cond and ui.text{...}` works.
+
+        | Kind | Main text | Settings |
+        |---|---|---|
+        | `vstack`, `hstack`, `zstack` | | `spacing`, `align` (`leading`, `center`, `trailing`, `top`, `bottom`) |
+        | `scroll` | | `axis` (`vertical`, `horizontal`) |
+        | `grid` | | `columns` (a count, or widths such as `"200 1fr 2fr"`), `spacing`; a child takes `span` |
+        | `section` | | `title` |
+        | `tabs`, `sidebar` | | `ui.tab` children; `value`, `on_change`; `style` (`bar`, `segmented`) on tabs, `sidebar_width` on a sidebar |
+        | `tab` | title | `symbol`, `badge`, `value`, `group`, `spacing` |
+        | `disclosure` | title | `symbol`, `value` (true starts it open), `spacing`, `on_change` |
+        | `table` | | `ui.column` children; `data`, `key`, `selectable`, `value`, `empty`, `on_change` |
+        | `column` | header | `field`, `width`, `align`, `mono`, `color` |
+        | `spacer` | | `min` |
+        | `divider` | | |
+        | `text` | the text | `font` (`title`, `headline`, `body`, `caption`), `size`, `weight` (`regular`, `medium`, `semibold`, `bold`), `mono`, `selectable`, `lines` |
+        | `canvas` | | `shader`, `vertices`, `value`, `animated`, `height` (see Metal canvas) |
+        | `image` | SF Symbol name | `size` |
+        | `progress` | | `value` 0 to 1; omit for a spinner |
+        | `badge` | the text | |
+        | `button` | title | `symbol`, `style` (`default`, `prominent`, `plain`, `destructive`), `on_tap` |
+        | `textfield` | label | `placeholder`, `value`, `on_change`, `on_submit` |
+        | `texteditor` | | `value`, `min_height`, `on_change` |
+        | `toggle` | label | `value`, `on_change` |
+        | `picker` | label | `options` (`{"a", "b"}` or `{{value = 1, label = "One"}}`), `value`, `style` (`menu`, `segmented`), `on_change` |
+        | `slider` | label | `min`, `max`, `step`, `value`, `on_change` |
+        | `stepper` | label | `min`, `max`, `step`, `value`, `on_change` |
+        | `chart` | | marks as children; see Charts |
+
+        Every element also takes:
+
+        - `id`, `hidden`, `disabled`, `opacity`, `color` and `help` (a tooltip).
+        - Size: `width`, `height`, `min_width`, `min_height`, and `max_width`, `max_height` (a number or `"fill"`).
+          With more room than it needs an element sits at the leading edge (a container at the top too);
+          `align` (`center`, `trailing`, `top`, `bottom`) moves it.
+        - Padding: `padding`, or per axis `padding_x`, `padding_y`, or per side `padding_top`, `padding_bottom`,
+          `padding_leading`, `padding_trailing`. The narrower setting wins.
+        - Surface: `background`, `border` (a colour), `border_width`, `corner_radius` (it clips what is inside too),
+          and `shadow` (a blur radius; it needs a `background`). Padding is inside the surface, so a padded stack with a background and a border
+          is a card.
+
+        Colours are theme names (`ink`, `ink2`, `ink3`, `accent`, `ok`, `warn`, `bad`, `panel`, `field`, `line`) or
+        `#RRGGBB`.
+
+        ## Layout
+
+        Stacks nest freely. For more structure there are grids with sized columns, tabs, a sidebar, groups that
+        open and close, and tables.
+
+        ```lua
+        function render()
+          local view = ui.get("view")                -- the tab showing; nil on the first render, when it is the first
+          local orders = fs.read_csv("results/orders.csv") or {}
+          local picked = ui.get("orders")            -- the id of the row the person clicked, or nil
+          return ui.tabs{ id = "view",
+            ui.tab{ "Orders", symbol = "shippingbox", badge = #orders, padding = 16,
+              ui.grid{ columns = "2fr 1fr", spacing = 12,
+                ui.table{ id = "orders", data = orders, key = "id", selectable = true,
+                  ui.column{ "Customer", field = "customer" },
+                  ui.column{ "Total", field = "total", width = 80 },
+                  ui.column{ "Status", field = "status", width = 90 },
+                },
+                ui.vstack{ padding = 12, spacing = 6, background = "field", border = "line", corner_radius = 8,
+                  ui.text{ picked and ("Order " .. picked) or "Pick an order", font = "headline" },
+                },
+                ui.disclosure{ "Filters", id = "filters", span = 2,
+                  ui.toggle{ "Include cancelled", id = "cancelled" } },
+              },
+            },
+            ui.tab{ "Customers", symbol = "person.2", padding = 16,
+              view == "Customers" and customers() }, -- build a tab's content only while it shows
+          }
+        end
+        ```
+
+        - **Grid.** `columns = 3` is three equal columns. `columns = "200 1fr 2fr"` (or `{ 200, "1fr", "2fr" }`) sizes
+          each: a number is points, `fr` a share of the room left. Children fill rows left to right; `span = 2` on
+          a child makes it cover two columns. A cell is as wide as its columns and as tall as the tallest cell in its
+          row, so cards in a row line up; `max_width` and `max_height` hold one back.
+        - **Tabs and sidebar.** `ui.tabs` shows one `ui.tab` at a time under a tab bar; `ui.sidebar` lists the same
+          tabs down the left (`sidebar_width`, default 180), and `group = "Name"` on neighbouring tabs puts that
+          heading above them. `ui.get(id)` is the showing tab's `value`, or its title when it has none; set `value`
+          on the container to choose the starting tab. A tab lays its children out as a vstack. Its content starts
+          12 points below the bar, or 16 from the sidebar, unless the tab sets padding of its own. As the root
+          element, or with a `height`, tabs and a sidebar stay in place while what they show scrolls.
+        - **Disclosure.** `ui.disclosure{ "Title", ... }` hides its children until the person opens it. `ui.get(id)`
+          is true while it is open.
+        - **Table.** `data` is a list of rows, as `fs.read_csv` returns. Each `ui.column{ "Header", field = "name" }` shows
+          one field (the header is the field when `field` is left out). Columns of numbers align right; `align`,
+          a fixed `width`, `mono` and `color` change a column. With `selectable = true`, `ui.get(id)` is the picked
+          row's value in the table's `key` field (its position from 1 when there is no `key`), or `nil`. A table shows
+          12 rows and then scrolls; `height` changes that, and `empty = "No orders yet"` is what it says with no rows.
+          A table takes 1,000 rows and an interface 20,000 cells.
+        - Showing another tab, picking a row and opening a disclosure each render the applet again, after
+          `on_change(value)` if there is one, so `render()` can read them with `ui.get` and build only what shows.
+
+        ## Ids and reading elements
+
+        - Give every input an `id` (1 to 64 characters, not starting with
+          `_`, unique in the interface). Elements without one get a positional id such as `_0.2.1`, which changes
+          when the layout does.
+        - `ui.get(id)` returns the control's current value: text for `textfield` and `texteditor`, true/false for
+          `toggle`, a number for `slider` and `stepper`, the chosen option's value for `picker`, the showing tab for
+          `tabs` and `sidebar`, true/false for a `disclosure`, the picked value for a selectable `chart` or `table`.
+          It is `nil` for an element that has not been drawn yet.
+        - `ui.element(id)` returns a table with the element's `kind`, its current `value`, and the settings it was
+          last drawn with (`label`, `placeholder`, `disabled`, ...).
+        - `ui.set(id, value)` changes a control's value; `ui.set(id, nil)` resets it to its `value` setting.
+        - `value` on an input is its starting value: after that the control keeps what the person typed. When a later
+          render passes a different `value` than the render before, the control takes the new one, so a control
+          bound to a database column follows the data.
+
+        ## Metal canvas
+
+        `ui.canvas` draws a depth-tested triangle list on the Mac's GPU. Supply Metal Shading Language
+        source inline or with `fs.read("Shaders/scene.metal")`. Define `canvas_vertex` and `canvas_fragment`.
+        Use `vertex_id` for geometry. Both stages receive a `constant float4&` at buffer 0 containing
+        drawable width and height in pixels, elapsed seconds, and the number passed as `value`.
+        These are the only bound resources. Metal clip-space depth runs from 0 to 1.
+        `vertices` defaults to 3 and accepts multiples of 3 through 65535. Source is limited to 65536 bytes.
+        The canvas defaults to 240 points tall and redraws on changes. Set `animated = true` for 30 fps.
+        Shader compiler errors appear in the canvas. This rotating tetrahedron is a complete applet:
+
+        ```lua
+        local shader = [=[
+        #include <metal_stdlib>
+        using namespace metal;
+        struct Vertex { float4 position [[position]]; float4 color; };
+
+        vertex Vertex canvas_vertex(uint i [[vertex_id]], constant float4& frame [[buffer(0)]]) {
+            constexpr float3 points[] = {float3(0,1,0), float3(-1,-0.6,0.6),
+                                         float3(1,-0.6,0.6), float3(0,-0.6,-1)};
+            constexpr uint indices[] = {0,1,2, 0,2,3, 0,3,1, 1,3,2};
+            constexpr float4 colors[] = {float4(1,0.4,0.2,1), float4(0.1,0.7,1,1),
+                                         float4(0.2,0.9,0.5,1), float4(1,0.8,0.3,1)};
+            float3 p = points[indices[i]];
+            float angle = frame.z + frame.w;
+            float x = cos(angle)*p.x + sin(angle)*p.z;
+            float distance = 3 + sin(angle)*p.x - cos(angle)*p.z;
+            return {float4(2*x*frame.y/frame.x, 2*p.y, distance-1, distance), colors[i/3]};
+        }
+
+        fragment float4 canvas_fragment(Vertex v [[stage_in]]) { return v.color; }
+        ]=]
+        function render()
+          return ui.canvas{ shader = shader, vertices = 12, animated = true, height = 300 }
+        end
+        ```
+
+        ## Charts
+
+        `ui.chart{ ... }` draws data with Swift Charts. Its children are marks, and each mark takes its rows as
+        `data`: the list `fs.read_csv` returns, or any list of tables. `x`, `y` and `series` name columns of those rows
+        (default `"x"` and `"y"`); rows with no value in either are skipped.
+
+        ```lua
+        function render()
+          local sales = fs.read_csv("results/sales.csv") or {}   -- columns: month, region, total
+          local picked = ui.get("sales")          -- the month the person clicked, or nil
+          return ui.vstack{ padding = 16, spacing = 12,
+            ui.chart{ id = "sales", height = 240, y_label = "Revenue", selectable = true,
+              ui.bar{ data = sales, x = "month", y = "total", series = "region" },
+              ui.rule{ "Target", y = 5000, dash = true },
+            },
+            picked and ui.text{ "Orders in " .. picked, font = "headline" },
+          }
+        end
+        ```
+
+        | Mark | Draws | Settings |
+        |---|---|---|
+        | `bar` | a bar per row | `data`, `x`, `y`, `series`, `stack` (`stacked`, `grouped`, `normalized`, `centered`, `none`), `width`, `corner_radius`, `labels` |
+        | `line` | a line through the rows, one per series | `data`, `x`, `y`, `series`, `curve` (`linear`, `smooth`, `monotone`, `step`, `step_start`, `step_end`), `width`, `dash`, `symbol`, `size`, `labels` |
+        | `area` | a filled area | `data`, `x`, `y`, `series`, `stack`, `curve` |
+        | `point` | a dot per row | `data`, `x`, `y`, `series`, `size`, `labels` |
+        | `rule` | a straight line at one value | main text labels it; `x` or `y` is the value, `width`, `dash` |
+        | `sector` | a pie or donut slice per row | `data`, `angle` (column of sizes), `series` (column of names), `inner_radius` (0 to 0.95, above 0 is a donut), `gap`, `labels` |
+
+        - Every mark takes `color`, `opacity` and `hidden`. `labels = true` writes each value on its mark; keep it
+          for charts with few rows.
+        - A mark's main text names it in the legend, which is how several marks share one chart:
+          `ui.line{ "Actual", data = a }, ui.line{ "Forecast", data = f, dash = true }`. With `series`, the names come
+          from that column instead.
+        - A bar chart turns horizontal when `x` is the number and `y` the category.
+        - `ui.sector` must be the only mark in its chart.
+
+        Chart settings:
+
+        - `x_type`, `y_type`: `"category"`, `"number"` or `"date"`. Left out, an axis is numeric when every value on
+          it is a number and a category axis otherwise. Dates must be asked for: `x_type = "date"` reads
+          `YYYY-MM`, `YYYY-MM-DD`, `YYYY-MM-DD HH:MM:SS` (optionally ending in `Z` or `+hh:mm`) and Unix seconds.
+          `x_unit` (`minute`, `hour`, `day`, `week`, `month`, `year`; default `day`) is the width of a bar on a date axis.
+        - `x_label`, `y_label`; `x_axis = false` or `y_axis = false` hides an axis.
+        - `y_min` with `y_max` (and `x_min` with `x_max`) fix a numeric axis; `y_zero = false` lets it start away
+          from zero.
+        - `legend`: `top`, `bottom`, `leading`, `trailing` or `hidden`. It appears by itself when there are series.
+        - `colors`: a list for the series in the order the data first names them, and/or a colour per name:
+          `colors = { "accent", "#F47230", Refunds = "bad" }`. Without it the renderer uses eight colours chosen to stay
+          apart for colour-blind readers; order your rows the same way every time so a series keeps its colour.
+        - `height` defaults to 220.
+        - `selectable = true` lets the person click a value: `ui.get(id)` is then the clicked value on the category
+          axis exactly as the data gave it (the x value, the y value for horizontal bars, the slice name for a pie),
+          or `nil`. Clicking it again clears it. Every click renders the applet again, after `on_change(value)` if
+          the chart has one; `value = ...` sets what is picked.
+        - Pointing at a chart shows the values there, so charts need no handler to be readable.
+
+        One interface may plot 5,000 rows and a chart may have 24 series: aggregate in the script that writes the data. There is no second
+        y axis; draw two charts instead.
+
+        ## Handlers
+
+        `on_tap()`, `on_change(value)`, `on_submit(value)`. Text and slider changes arrive a moment after the person
+        stops typing or dragging.
+
+        ## Files
+
+        Paths are relative to the project's files, the folder supplied by the host. A path cannot leave that
+        folder or reach `.git`.
+
+        - `fs.read(path)` returns a file's text, or `nil` when there is no such file (at most 4 MB of UTF-8).
+        - `fs.read_json(path)` returns a JSON file as Lua values, or `nil` when it is missing. An object is a table keyed
+          by name and an array a list. `null` is left out of an object, and is `false` in a list.
+        - `fs.read_csv(path)` returns a CSV file as a list of rows keyed by the header's names, or `nil` when it is
+          missing. Cells that read as numbers are numbers; empty cells are absent from their row. Pass a separator as a
+          second argument for other formats: `fs.read_csv("runs.tsv", "\t")`. One read takes 50,000 cells.
+        - `fs.exists(path)` is true when something is there.
+        - `fs.list(path)` returns a folder's entries in name order, each `{ name, path, is_dir, size, modified }`, with
+          `modified` in seconds since 1970. `fs.list("")` lists the project's files. Hidden entries are left out.
+        - `fs.write(path, text)` and `fs.write_json(path, value)` replace a file (at most 1 MB), making the folders on
+          the way. They work only in handlers.
+        - `json.decode(text)` and `json.encode(value)` convert without a file. A table with named fields encodes as an
+          object, a list as an array, and an empty table as `{}`.
+
+        A missing file is `nil`, not an error, so write `fs.read_csv(path) or {}` and say in the interface what to run
+        to produce it.
+
+        ## Sandbox and limits
+
+        Available: base, table, string, math, utf8 and print.
+        Not available: `io`, `os`, `require`, `load`, coroutines, timers, `__gc`, and any file outside the project;
+        the script itself reaches no network.
+        Each load, handler and render may run for 2 seconds and 20 million instructions; the script may use 32 MB;
+        an interface may have 2,000 elements; a script may be 256 KB.
+
+        ## Errors
+
+        A script that fails to load shows its error instead of the applet. A failing `render()` keeps the last good
+        interface on screen with the error above it. A failing handler shows the error and renders again.
+        """#
+}
