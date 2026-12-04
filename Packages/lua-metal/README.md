@@ -50,7 +50,7 @@ end, "load")
 | Lua API | Behavior |
 |---|---|
 | `metal.makeTexture(width, height, bgraBytes)` | Upload exactly four bytes per pixel in B, G, R, A order, with the top row first and no row padding. Both uploaded and rendered textures can be sampled or reused as destinations. |
-| `texture:writeRegion(x, y, width, height, bgraBytes)` | Replace a rectangle in an uploaded or rendered texture. Coordinates start at (0, 0) in the top left. Supply positive dimensions and exactly four BGRA bytes per texel, row by row. Invalid arguments raise a Lua error and preserve the texture. |
+| `texture:writeRegion(x, y, width, height, bytes)` | Replace a rectangle in an uploaded or rendered texture. Coordinates start at (0, 0) in the top left. Supply positive dimensions and tightly packed rows in the texture’s native format. Invalid arguments raise a Lua error and preserve the texture. |
 | `metal.makeSamplerState(filter, address)` | Use `"nearest"` (default) or `"linear"` filtering. Both axes use `"clampToEdge"` (default), `"repeat"`, or `"mirrorRepeat"`. Coordinates are normalized. |
 | `metal.makeRenderPipelineState(source, vertex, fragment, blend)` | The default `"replace"` overwrites destination pixels. Choose `"alpha"` for straight-alpha shader output or `"premultipliedAlpha"` for premultiplied output. Both composite source over destination. |
 | `metal.renderInto(pipeline, target, encode, loadAction)` | Draw into an existing texture and return the same userdata. The default `"load"` preserves existing pixels for blending. Use `"clear"` to start over. An error in the callback discards its unsubmitted draws. |
@@ -320,7 +320,19 @@ metal.compute2D(kernel, width, height, rates, {[0] = field, [1] = scratch})
 
 The two tables use independent zero-based slots 0–7 for MSL `[[buffer(n)]]` and `[[texture(n)]]`. Supply an empty buffer table for a texture-only kernel. The texture table is optional for buffer-only kernels and is also accepted as the fourth argument to 1D `metal.compute`. Bind every active slot. Use separate read and write texture arguments of type `texture2d<float>` or `texture2d<half>` with the appropriate MSL access qualifier. Each output must be writable, cover the dispatch grid, and be distinct from every other texture binding. Inputs may be uploaded, rendered, or compute textures. The kernel chooses valid read coordinates for each input.
 
-`metal.makeComputeTexture(width, height, format, bytes)` accepts `"rg16Float"` (two little-endian IEEE binary16 values per texel, R then G) and `"bgra8Unorm"` (four BGRA bytes per texel). Both formats use four tightly packed bytes per pixel, top row first, and share the existing texture budget. `writeRegion` and `readPixels` use that native format. Render shaders can sample either format. Use a BGRA texture as the color attachment for `renderInto`.
+`metal.makeComputeTexture(width, height, format, bytes)` accepts these formats. Upload rows top to bottom without padding. Region writes and readback use the same layout.
+
+| Format | Channel order | Bytes per texel |
+|---|---|---:|
+| `bgra8Unorm` | B, G, R, A as unsigned bytes | 4 |
+| `rg16Float` | R, G as little-endian IEEE binary16 | 4 |
+| `rgba16Float` | R, G, B, A as little-endian IEEE binary16 | 8 |
+
+Render shaders can sample all three formats. BGRA compute textures also support render-target use. All formats share the texture budget.
+
+[Cornell Box](Examples/CornellBox.lua) accumulates one light path per pixel per submitted frame, up to 512 samples at a maximum of 320 pixels on the longest side. Its ceiling light casts soft shadows. Diffuse surfaces scatter light onto neighboring walls and the polished sphere reflects the room. The running average stays in linear HDR until the display shader tone-maps it. Moving the camera or light, toggling indirect lighting, or changing the tracing dimensions starts at sample one. A discarded live frame preserves the previous image and sample count.
+
+Run `lua Tests/CornellBox.lua` with the stock module to check convergence, color bleed and resets. An optional output path receives the 48 × 48 BGRA image at sample 64. Set `LUA_METAL_CORNELL_REFERENCE` to that file when running the Swift tests on the same GPU to compare it byte for byte with the live canvas.
 
 ## Partial buffer updates
 

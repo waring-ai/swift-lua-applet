@@ -901,9 +901,10 @@ static int makeDataTexture(lua_State *L, BOOL writable) {
     MTLPixelFormat format = MTLPixelFormatBGRA8Unorm;
     MTLTextureUsage usage = MTLTextureUsageShaderRead;
     if (writable) {
-        static const char *const formats[] = {"bgra8Unorm", "rg16Float", NULL};
+        static const char *const formats[] = {"bgra8Unorm", "rg16Float", "rgba16Float", NULL};
         int index = luaL_checkoption(L, 3, NULL, formats);
         if (index == 1) format = MTLPixelFormatRG16Float;
+        if (index == 2) format = MTLPixelFormatRGBA16Float;
         usage |= MTLTextureUsageShaderWrite;
     }
     if (format == MTLPixelFormatBGRA8Unorm) usage |= MTLTextureUsageRenderTarget;
@@ -911,7 +912,7 @@ static int makeDataTexture(lua_State *L, BOOL writable) {
     size_t length;
     luaL_checktype(L, data, LUA_TSTRING);
     const char *pixels = lua_tolstring(L, data, &length);
-    luaL_argcheck(L, length == width * height * 4, data, texelLengthError(format));
+    luaL_argcheck(L, length == width * height * bytesPerPixel(format), data, texelLengthError(format));
     allocateTexture(L, context, width, height, pixels, format, usage);
     return 1;
 }

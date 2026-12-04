@@ -230,6 +230,7 @@ public nonisolated enum AppletReference {
         at most 262144 total threads. Buffers and textures use separate zero-based slots 0–7.
         Create outputs with `metal.makeComputeTexture(width, height, "rg16Float", bytes)` for pairs of
         little-endian binary16 concentrations, or use "bgra8Unorm" for color. Both take four bytes per texel.
+        Use "rgba16Float" for HDR color, with four little-endian binary16 channels in RGBA order (eight bytes per texel).
         A write texture must cover the grid and be distinct from every other bound texture. Alternate two
         textures to evolve a field, then sample the result in a render shader. A 2D dispatch uses one pass.
 
