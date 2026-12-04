@@ -199,6 +199,30 @@ Check `metal.supportsRaytracing()` on the rendering device before building a sce
 
 Declare `metal::raytracing::primitive_acceleration_structure scene [[buffer(0)]]` in the MSL kernel and supply the handle at that slot in either compute dispatch API. The scene belongs to the Metal context that created it. The 32 MiB buffer budget covers the structure, vertex staging, and build scratch together at peak. Only the structure stays charged after construction. A live frame keeps each bound structure alive until the host releases the frame.
 
+### Moving mesh instances
+
+[KineticMirror.lua](Examples/KineticMirror.lua) holds the camera still while copper and teal rings cross in its reflection. Both rings use one triangle mesh. The kernel selects a material from the closest hit’s instance ID.
+
+```lua
+local function translate(x, y, z)
+    return string.pack("<ffffffffffff", 1,0,0, 0,1,0, 0,0,1, x,y,z)
+end
+
+local ring = metal.makeTriangleAccelerationStructure(vertices)
+local scene = metal.makeInstanceAccelerationStructure(
+    {ring, ring}, translate(-0.65,0,0.7)..translate(0.65,0,1.4))
+
+-- Between passes, before the compute kernel traces this pose.
+metal.refitInstances(scene, translate(x,0,0.7)..translate(0.65,y,1.4))
+metal.compute2D(trace, width, height, {[0]=scene}, {[0]=image})
+```
+
+Create the scene outside a frame with a dense Lua array of 1–4096 triangle mesh handles from the same Metal context. The scene retains those handles and fixes their order. Supply one affine transform per instance, both at creation and on each refit. Each transform contains 12 little-endian float32 values (48 bytes). Pack the X, Y and Z basis columns followed by the translation column, three values each. All entries must be finite and the basis must be invertible.
+
+Bind the scene to an MSL `instance_acceleration_structure` in either compute API. Use an `intersector<triangle_data, instancing>` with ray mask `0xff`. The hit’s zero-based `instance_id` identifies the entry in the original array. Its `primitive_id` identifies the triangle within that entry’s mesh.
+
+A live refit consumes one pass on the frame command buffer. The next dispatch sees the new pose, and discarding the frame also discards its refit. Each refit uses fresh instance descriptors and scratch storage within the shared 32 MiB buffer budget. Live frames retain that storage until release. Outside a frame, refitting waits for GPU completion.
+
 ## GPU-driven indirect drawing
 
 [AsteroidField.lua](Examples/AsteroidField.lua) flies through 3,584 asteroids. A compute kernel tests each bounding sphere against the camera view and compacts visible rocks into two instance streams. The frame draws nearby rocks as faceted meshes and distant rocks as camera-facing quads. Both draws consume GPU-generated counts from the same frame.

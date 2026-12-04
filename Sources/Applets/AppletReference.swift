@@ -191,6 +191,14 @@ public nonisolated enum AppletReference {
         staging, and scratch share the 32 MiB buffer budget. Use a primitive_acceleration_structure at [[buffer(n)]]
         in a compute kernel and pass the scene at [n] in the buffer table. Hit primitive IDs follow triangle order.
 
+        For moving ray-traced objects, build `scene = metal.makeInstanceAccelerationStructure(meshes, transforms)`
+        during setup. Supply a dense array of 1–4096 triangle mesh handles. Multiple entries may share a mesh.
+        Pack 12 little-endian float32 values per instance, three per column in X, Y, Z, translation order.
+        Between passes, call `metal.refitInstances(scene, transforms)` with a complete pose in the original order.
+        This costs one live pass and retains descriptor and scratch storage within the buffer budget.
+        Bind the scene to an instance_acceleration_structure in a compute kernel and trace with mask 0xff.
+        The closest hit’s instance_id is the zero-based mesh array index and primitive_id is local to that mesh.
+
         For GPU-selected instance counts create `draw = metal.makeIndirectDraw(vertexStart, vertexCount, maxInstances)`.
         Between passes call `metal.updateIndirectDraw(draw, counts, byteOffset)` after the culling kernel.
         The GPU reads an aligned uint32 from the compute buffer (offset defaults to zero) and clamps it to maxInstances.

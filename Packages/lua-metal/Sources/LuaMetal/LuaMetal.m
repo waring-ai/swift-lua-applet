@@ -49,6 +49,15 @@ static int releaseHandle(lua_State *L) {
     return 0;
 }
 
+static int releaseInstanceScene(lua_State *L) {
+    InstanceScene *scene = lua_touserdata(L, 1);
+    if (scene->meshes) {
+        CFRelease(scene->meshes);
+        scene->meshes = NULL;
+    }
+    return releaseHandle(L);
+}
+
 static int releasePipeline(lua_State *L) {
     Pipeline *pipeline = lua_touserdata(L, 1);
     if (pipeline->depthState) {
@@ -66,7 +75,11 @@ static int releaseContext(lua_State *L) {
 }
 
 void *newHandle(lua_State *L, const char *type, size_t size) {
-    void *handle = lua_newuserdatauv(L, size, 1);
+    return newHandleWithValues(L, type, size, 1);
+}
+
+void *newHandleWithValues(lua_State *L, const char *type, size_t size, int values) {
+    void *handle = lua_newuserdatauv(L, size, values);
     memset(handle, 0, size);
     luaL_setmetatable(L, type);
     lua_pushvalue(L, lua_upvalueindex(1));
@@ -1269,6 +1282,8 @@ int luaopen_metal(lua_State *L) {
     metatable(L, PIPELINE, releasePipeline);
     metatable(L, COMPUTE_PIPELINE, releaseHandle);
     metatable(L, TRIANGLE_STRUCTURE, releaseHandle);
+    metatable(L, INSTANCE_STRUCTURE, releaseInstanceScene);
+    metatable(L, INSTANCE_WORK, releaseHandle);
     metatable(L, DEPTH, releaseHandle);
     metatable(L, SAMPLER, releaseHandle);
     metatable(L, TEXTURE, releaseHandle);
@@ -1310,6 +1325,7 @@ int luaopen_metal(lua_State *L) {
     lua_rawsetp(L, LUA_REGISTRYINDEX, &contextKey);
     const luaL_Reg functions[] = {
         {"supportsRaytracing", supportsRaytracing}, {"makeTriangleAccelerationStructure", makeTriangleAccelerationStructure},
+        {"makeInstanceAccelerationStructure", makeInstanceAccelerationStructure}, {"refitInstances", refitInstances},
         {"supportsMeshShaders", supportsMesh}, {"makeMeshPipelineState", makeMeshPipeline},
         {"makeIndirectDraw", makeIndirectDraw}, {"updateIndirectDraw", updateIndirectDraw},
         {"compute2D", compute2D}, {"makeComputeTexture", makeComputeTexture},

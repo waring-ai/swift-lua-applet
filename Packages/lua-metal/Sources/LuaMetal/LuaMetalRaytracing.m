@@ -8,7 +8,7 @@ int supportsRaytracing(lua_State *L) {
 }
 
 // Mirror the context's 4 KiB buffer accounting, including Metal allocation padding.
-static size_t allocationCost(NSUInteger length) {
+size_t accelerationAllocationCost(NSUInteger length) {
     if (length > ResourceBudget) return ResourceBudget + 1;
     return (length + 4095) & ~(size_t)4095;
 }
@@ -20,10 +20,10 @@ static NSString *buildScene(Context *context, MetalHandle *handle, const void *b
     id<MTLDevice> device = queue.device;
     if (!device.supportsRaytracing) return @"Metal ray tracing is unavailable";
     size_t available = ResourceBudget - context->bufferBytes;
-    if (allocationCost(length) > available) return budgetExceeded;
+    if (accelerationAllocationCost(length) > available) return budgetExceeded;
     id<MTLBuffer> vertices = [device newBufferWithBytes:bytes length:length options:MTLResourceStorageModeShared];
     if (!vertices) return @"Unable to allocate Metal triangle vertices";
-    size_t vertexCost = allocationCost(MAX(length, vertices.allocatedSize));
+    size_t vertexCost = accelerationAllocationCost(MAX(length, vertices.allocatedSize));
 
     MTLAccelerationStructureTriangleGeometryDescriptor *geometry = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
     geometry.vertexBuffer = vertices;
@@ -34,19 +34,19 @@ static NSString *buildScene(Context *context, MetalHandle *handle, const void *b
     MTLPrimitiveAccelerationStructureDescriptor *descriptor = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
     descriptor.geometryDescriptors = @[geometry];
     MTLAccelerationStructureSizes sizes = [device accelerationStructureSizesWithDescriptor:descriptor];
-    size_t structureCost = allocationCost(sizes.accelerationStructureSize);
-    size_t scratchCost = allocationCost(sizes.buildScratchBufferSize);
+    size_t structureCost = accelerationAllocationCost(sizes.accelerationStructureSize);
+    size_t scratchCost = accelerationAllocationCost(sizes.buildScratchBufferSize);
     if (vertexCost + structureCost + scratchCost > available) return budgetExceeded;
 
     id<MTLAccelerationStructure> scene = [device newAccelerationStructureWithSize:sizes.accelerationStructureSize];
     if (!scene) return @"Unable to allocate Metal triangle acceleration structure";
-    structureCost = allocationCost(MAX(sizes.accelerationStructureSize, scene.allocatedSize));
+    structureCost = accelerationAllocationCost(MAX(sizes.accelerationStructureSize, scene.allocatedSize));
     if (vertexCost + structureCost + scratchCost > available) return budgetExceeded;
 
     id<MTLBuffer> scratch = sizes.buildScratchBufferSize ?
         [device newBufferWithLength:sizes.buildScratchBufferSize options:MTLResourceStorageModePrivate] : nil;
     if (sizes.buildScratchBufferSize && !scratch) return @"Unable to allocate Metal build scratch buffer";
-    scratchCost = allocationCost(MAX(sizes.buildScratchBufferSize, scratch.allocatedSize));
+    scratchCost = accelerationAllocationCost(MAX(sizes.buildScratchBufferSize, scratch.allocatedSize));
     if (vertexCost + structureCost + scratchCost > available) return budgetExceeded;
 
     id<MTLCommandBuffer> command = [queue commandBuffer];

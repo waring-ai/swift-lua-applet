@@ -2,7 +2,7 @@
 
 enum { MaxDispatchThreads = 262144 };
 
-typedef enum { SlotUnused, SlotReadBuffer, SlotWriteBuffer, SlotTriangleStructure } KernelSlotType;
+typedef enum { SlotUnused, SlotReadBuffer, SlotWriteBuffer, SlotTriangleStructure, SlotInstanceStructure } KernelSlotType;
 
 typedef struct {
     KernelSlotType type;
@@ -32,6 +32,10 @@ static BOOL readKernelBindings(MTLComputePipelineReflection *reflection, Compute
         }
         if (binding.type == MTLBindingTypePrimitiveAccelerationStructure) {
             pipeline->slots[binding.index].type = SlotTriangleStructure;
+            continue;
+        }
+        if (binding.type == MTLBindingTypeInstanceAccelerationStructure) {
+            pipeline->slots[binding.index].type = SlotInstanceStructure;
             continue;
         }
         if (binding.type != MTLBindingTypeBuffer) return NO;
@@ -71,7 +75,7 @@ int makeComputePipeline(lua_State *L) {
         }
         if (!state) strlcpy(failure, error.localizedDescription.UTF8String ?: "Invalid Metal compute kernel", sizeof(failure));
         else if (!reflection || !readKernelBindings(reflection, pipeline))
-            strlcpy(failure, "Compute kernels accept plain data buffers, primitive acceleration structures and separate read or write color textures at slots 0 through 7", sizeof(failure));
+            strlcpy(failure, "Compute kernels accept plain data buffers, acceleration structures and separate read or write color textures at slots 0 through 7", sizeof(failure));
         else {
             pipeline->handle = (MetalHandle){ CFRetain((__bridge CFTypeRef)state), 1, &context->pipelines };
             context->pipelines++;
@@ -83,7 +87,8 @@ int makeComputePipeline(lua_State *L) {
 typedef struct {
     BufferStorage *storage;
     int stackIndex;
-    CFTypeRef triangleStructure;
+    CFTypeRef accelerationStructure;
+    CFTypeRef instancedMeshes;
     CFTypeRef texture;
     int textureIndex;
     const char *bytes;
@@ -109,10 +114,12 @@ static void readInputs(lua_State *L, Context *context, ComputePipeline *pipeline
         KernelBinding binding = pipeline->slots[slot];
         if (binding.type == SlotUnused) continue;
         lua_rawgeti(L, table, slot);
-        if (binding.type == SlotTriangleStructure) {
-            MetalHandle *handle = luaL_checkudata(L, -1, TRIANGLE_STRUCTURE);
+        if (binding.type == SlotTriangleStructure || binding.type == SlotInstanceStructure) {
+            BOOL instanced = binding.type == SlotInstanceStructure;
+            MetalHandle *handle = luaL_checkudata(L, -1, instanced ? INSTANCE_STRUCTURE : TRIANGLE_STRUCTURE);
+            if (instanced) inputs[slot].instancedMeshes = ((InstanceScene *)handle)->meshes;
             checkResourceOwner(L, -1, context);
-            inputs[slot].triangleStructure = handle->object;
+            inputs[slot].accelerationStructure = handle->object;
             inputs[slot].stackIndex = lua_gettop(L);
             continue;
         }
@@ -199,7 +206,7 @@ static int dispatch(lua_State *L, BOOL twoDimensional) {
                 lua_pushvalue(L, input.textureIndex);
                 lua_rawseti(L, resources, slot + 2);
             }
-            if (input.triangleStructure) {
+            if (input.accelerationStructure) {
                 lua_pushvalue(L, input.stackIndex);
                 lua_rawseti(L, resources, SlotCount + slot + 2);
             }
@@ -218,9 +225,11 @@ static int dispatch(lua_State *L, BOOL twoDimensional) {
             for (int slot = 0; slot < SlotCount; slot++) {
                 DispatchInput input = inputs[slot];
                 if (input.texture) [encoder setTexture:(__bridge id<MTLTexture>)input.texture atIndex:slot];
-                if (input.triangleStructure)
-                    [encoder setAccelerationStructure:(__bridge id<MTLAccelerationStructure>)input.triangleStructure atBufferIndex:slot];
-                else if (input.storage)
+                if (input.accelerationStructure) {
+                    for (id<MTLAccelerationStructure> mesh in (__bridge NSArray *)input.instancedMeshes)
+                        [encoder useResource:mesh usage:MTLResourceUsageRead];
+                    [encoder setAccelerationStructure:(__bridge id<MTLAccelerationStructure>)input.accelerationStructure atBufferIndex:slot];
+                } else if (input.storage)
                     [encoder setBuffer:(__bridge id<MTLBuffer>)input.storage->handle.object offset:0 atIndex:slot];
                 else if (input.bytes)
                     [encoder setBytes:input.bytes length:input.length atIndex:slot];

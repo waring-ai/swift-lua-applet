@@ -7,6 +7,8 @@
 #define COMPUTE_PIPELINE "lua-metal.compute-pipeline"
 #define BUFFER "lua-metal.buffer"
 #define TRIANGLE_STRUCTURE "lua-metal.triangle-structure"
+#define INSTANCE_STRUCTURE "lua-metal.instance-structure"
+#define INSTANCE_WORK "lua-metal.instance-work"
 #define INDIRECT_DRAW "lua-metal.indirect-draw"
 #define BUFFER_STORAGE "lua-metal.buffer-storage"
 #define TEXTURE "lua-metal.texture"
@@ -21,6 +23,13 @@ typedef struct {
     size_t cost;
     size_t *usage;
 } MetalHandle;
+
+typedef struct {
+    MetalHandle handle;
+    CFTypeRef meshes;
+    NSUInteger count;
+    uint32_t meshIndices[];
+} InstanceScene;
 
 typedef struct {
     MetalHandle handle;
@@ -47,6 +56,7 @@ BufferStorage *newBufferStorage(lua_State *L, int contextIndex, size_t count);
 void retainBuffer(BufferStorage *storage, id<MTLBuffer> buffer);
 int makeIndirectDraw(lua_State *L);
 int updateIndirectDraw(lua_State *L);
+void *newHandleWithValues(lua_State *L, const char *type, size_t size, int values);
 void *newHandle(lua_State *L, const char *type, size_t size);
 id<MTLCommandQueue> queueFor(Context *context);
 BufferStorage *bufferStorage(lua_State *L, int argument);
@@ -56,6 +66,9 @@ void pinFrameResources(lua_State *L, Context *context);
 void checkResourceOwner(lua_State *L, int handle, Context *context);
 void checkPipelineBudget(lua_State *L, Context *context);
 int supportsRaytracing(lua_State *L);
+size_t accelerationAllocationCost(NSUInteger length);
+int makeInstanceAccelerationStructure(lua_State *L);
+int refitInstances(lua_State *L);
 int makeTriangleAccelerationStructure(lua_State *L);
 int makeComputePipeline(lua_State *L);
 int compute(lua_State *L);
