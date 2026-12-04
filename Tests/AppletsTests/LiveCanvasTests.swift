@@ -14,7 +14,7 @@ struct LiveCanvasTests {
         folder = try TemporaryFolder()
     }
 
-    private func loadExample(
+    func loadExample(
         name: String = "TwoPass",
         extra: String = "",
         configure: @escaping AppletConfiguration = { _ in }
@@ -30,7 +30,7 @@ struct LiveCanvasTests {
         return session
     }
 
-    private func target(width: Int, height: Int) throws -> MTLTexture {
+    func target(width: Int, height: Int) throws -> MTLTexture {
         let device = try #require(MTLCreateSystemDefaultDevice())
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false
@@ -40,7 +40,7 @@ struct LiveCanvasTests {
         return try #require(device.makeTexture(descriptor: descriptor))
     }
 
-    private func pixels(_ texture: MTLTexture, width: Int, height: Int) throws -> [UInt8] {
+    func pixels(_ texture: MTLTexture, width: Int, height: Int) throws -> [UInt8] {
         // Use a GPU copy into shared storage, including on discrete devices.
         let queue = try #require(texture.device.makeCommandQueue())
         let command = try #require(queue.makeCommandBuffer())
@@ -66,7 +66,7 @@ struct LiveCanvasTests {
         try pixels(texture, width: 1, height: 1)
     }
 
-    private func encodeFrame(
+    func encodeFrame(
         _ state: OpaquePointer,
         to texture: MTLTexture,
         waitingFor gate: MTLSharedEvent? = nil,

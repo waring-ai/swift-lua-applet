@@ -176,6 +176,15 @@ public nonisolated enum AppletReference {
         `encoder:drawPrimitives("triangle", 0, 3)` calls. Other primitive types are point, line,
         lineStrip and triangleStrip. Texture canvases show the completed pass on applet redraws.
 
+        For GPU simulation, compile an MSL kernel with `metal.makeComputePipelineState(source, kernelName)`.
+        Seed writable records once with `local particles = metal.makeComputeBuffer(packedRecords)`.
+        Call `metal.compute(kernel, count, {[0] = particles, [1] = string.pack("<f", dt)})` between passes.
+        This dispatches 1–262144 threads in one dimension. Bind every active buffer slot (0–7).
+        A buffer supplies one record per thread. Ordinary buffers are read-only to kernels, and packed strings
+        of up to 4096 bytes supply shared read-only constants. Bind the resulting compute buffer directly as
+        an instance stream for the next draw. Use ordinary buffers for index data and Lua writes.
+        Outside a frame a dispatch waits for completion. Discarding an unsubmitted live frame discards its kernels.
+
         Use `encoder:setViewport(x, y, width, height)` to place a scene inside a target.
         Viewports support fractional pixels, positive dimensions, and a depth range of 0 to 1.
         Use `encoder:setScissorRect(x, y, width, height)` to clip subsequent draws to whole pixels.
@@ -225,7 +234,7 @@ public nonisolated enum AppletReference {
         intermediate passes with `metal.renderInto` or `metal.render`, then draw to the surface with
         `metal.present(pipeline, function(encoder) ... end)` exactly once. All passes share one
         command buffer. Lua returns before GPU completion and the applet tree is built separately.
-        A frame supports up to 16 passes including region uploads and presentation. Pixel readback requires a completed
+        A frame supports up to 16 passes including compute dispatches, region uploads and presentation. Pixel readback requires a completed
         frame. Frame errors pause the canvas and show their message until the applet renders again.
 
         ## Metal canvas

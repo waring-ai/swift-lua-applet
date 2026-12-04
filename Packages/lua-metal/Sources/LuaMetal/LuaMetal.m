@@ -1,27 +1,4 @@
-#import "LuaMetal.h"
-#import "lauxlib.h"
-
-// The host links one Lua VM. All handles and quotas belong to that VM.
-#define PIPELINE "lua-metal.pipeline"
-#define BUFFER "lua-metal.buffer"
-#define BUFFER_STORAGE "lua-metal.buffer-storage"
-#define TEXTURE "lua-metal.texture"
-#define SAMPLER "lua-metal.sampler"
-#define DEPTH "lua-metal.depth"
-#define ENCODER "lua-metal.encoder"
-#define CONTEXT "lua-metal.context"
-enum { SlotCount = 8, MaxBytes = 4096, PassVertexLimit = 262144, ResourceBudget = 32 << 20 };
-
-typedef struct {
-    CFTypeRef object;
-    size_t cost;
-    size_t *usage;
-} MetalHandle;
-
-typedef struct {
-    MetalHandle handle;
-    NSUInteger pinnedPasses;
-} BufferStorage;
+#import "LuaMetalInternal.h"
 
 typedef struct {
     NSUInteger buffers[SlotCount];
@@ -39,20 +16,11 @@ typedef struct {
     __unsafe_unretained id<MTLRenderCommandEncoder> encoder;
     CFTypeRef target;
     Pipeline *pipeline;
+    Context *context;
     NSUInteger commands;
     StageBindings vertex, fragment;
     NSUInteger draws, vertices, uploadedBytes;
 } Encoding;
-
-typedef struct {
-    CFTypeRef queue;
-    size_t textureBytes, bufferBytes, pipelines, samplers;
-    BOOL rendering;
-    __unsafe_unretained id<MTLCommandBuffer> frameCommand;
-    __unsafe_unretained id<MTLTexture> drawableTexture;
-    NSUInteger framePasses;
-    BOOL frameFailed, presented;
-} Context;
 
 static int releaseHandle(lua_State *L) {
     MetalHandle *handle = lua_touserdata(L, 1);
@@ -79,7 +47,7 @@ static int releaseContext(lua_State *L) {
     return 0;
 }
 
-static void *newHandle(lua_State *L, const char *type, size_t size) {
+void *newHandle(lua_State *L, const char *type, size_t size) {
     void *handle = lua_newuserdatauv(L, size, 1);
     memset(handle, 0, size);
     luaL_setmetatable(L, type);
@@ -88,7 +56,7 @@ static void *newHandle(lua_State *L, const char *type, size_t size) {
     return handle;
 }
 
-static id<MTLCommandQueue> queueFor(Context *context) {
+id<MTLCommandQueue> queueFor(Context *context) {
     if (!context->queue) {
         id<MTLCommandQueue> queue = [MTLCreateSystemDefaultDevice() newCommandQueue];
         if (queue) context->queue = CFRetain((__bridge CFTypeRef)queue);
@@ -189,6 +157,11 @@ static void setLayout(MTLVertexDescriptor *descriptor, const VertexLayout *layou
     }
 }
 
+void checkPipelineBudget(lua_State *L, Context *context) {
+    if (context->pipelines >= 32) lua_gc(L, LUA_GCCOLLECT);
+    if (context->pipelines >= 32) luaL_error(L, "Metal pipeline limit reached");
+}
+
 static int makePipeline(lua_State *L) {
     Context *context = lua_touserdata(L, lua_upvalueindex(1));
     size_t length;
@@ -216,8 +189,7 @@ static int makePipeline(lua_State *L) {
     } else {
         blend = luaL_checkoption(L, 4, "replace", blends);
     }
-    if (context->pipelines >= 32) lua_gc(L, LUA_GCCOLLECT);
-    if (context->pipelines >= 32) return luaL_error(L, "Metal pipeline limit reached");
+    checkPipelineBudget(L, context);
     char failure[2048] = {0};
     Pipeline *pipeline = newHandle(L, PIPELINE, sizeof(Pipeline));
     @autoreleasepool {
@@ -310,7 +282,7 @@ static int setBytes(lua_State *L, BOOL vertex) {
 }
 
 // Push the exact storage version being inspected or encoded.
-static BufferStorage *bufferStorage(lua_State *L, int argument) {
+BufferStorage *bufferStorage(lua_State *L, int argument) {
     luaL_checkudata(L, argument, BUFFER);
     lua_getiuservalue(L, argument, 1);
     return luaL_checkudata(L, -1, BUFFER_STORAGE);
@@ -360,16 +332,20 @@ static BufferStorage *allocateBuffer(lua_State *L, int contextIndex, int source,
     return storage;
 }
 
-static int makeBuffer(lua_State *L) {
+static int makeBufferWithAccess(lua_State *L, BOOL gpuWritable) {
     size_t count;
     luaL_checklstring(L, 1, &count);
     luaL_argcheck(L, count && count <= (4 << 20), 1, "expected 1 byte through 4 MiB");
     lua_newuserdatauv(L, 0, 1);
     luaL_setmetatable(L, BUFFER);
-    allocateBuffer(L, lua_upvalueindex(1), 1, count);
+    BufferStorage *storage = allocateBuffer(L, lua_upvalueindex(1), 1, count);
+    storage->gpuWritable = gpuWritable;
     lua_setiuservalue(L, -2, 1);
     return 1;
 }
+
+static int makeBuffer(lua_State *L) { return makeBufferWithAccess(L, NO); }
+static int makeComputeBuffer(lua_State *L) { return makeBufferWithAccess(L, YES); }
 
 static int writeBuffer(lua_State *L) {
     lua_Integer offset = luaL_checkinteger(L, 2);
@@ -377,6 +353,7 @@ static int writeBuffer(lua_State *L) {
     luaL_checktype(L, 3, LUA_TSTRING);
     const char *bytes = lua_tolstring(L, 3, &count);
     BufferStorage *storage = bufferStorage(L, 1);
+    if (storage->gpuWritable) return luaL_error(L, "compute buffers can only be updated by GPU kernels");
     __unsafe_unretained id<MTLBuffer> buffer = (__bridge id<MTLBuffer>)storage->handle.object;
     luaL_argcheck(L, offset >= 0 && (NSUInteger)offset <= buffer.length &&
                   count <= buffer.length - (NSUInteger)offset, 2, "write exceeds Metal buffer bounds");
@@ -401,19 +378,23 @@ static void pinResource(lua_State *L, int argument) {
 }
 
 // Each pass holds a given storage version once, including overwritten bindings.
-static void pinBufferStorage(lua_State *L, BufferStorage *storage) {
-    int version = lua_gettop(L);
-    lua_getiuservalue(L, 1, 1);
+void pinStorageInTable(lua_State *L, int table, int version, BufferStorage *storage) {
     lua_pushvalue(L, version);
-    lua_rawget(L, -2);
+    lua_rawget(L, table);
     BOOL pinned = !lua_isnil(L, -1);
     lua_pop(L, 1);
     if (!pinned) {
         lua_pushvalue(L, version);
         lua_pushboolean(L, 1);
-        lua_rawset(L, -3);
+        lua_rawset(L, table);
         storage->pinnedPasses++;
     }
+}
+
+static void pinBufferStorage(lua_State *L, BufferStorage *storage) {
+    int version = lua_gettop(L);
+    lua_getiuservalue(L, 1, 1);
+    pinStorageInTable(L, lua_gettop(L), version, storage);
     lua_pop(L, 1);
 }
 
@@ -478,6 +459,12 @@ static int setBuffer(lua_State *L, BOOL vertex) {
     lua_Integer slot = luaL_checkinteger(L, 2);
     lua_Integer offset = luaL_optinteger(L, 4, 0);
     BufferStorage *storage = bufferStorage(L, 3);
+    if (storage->gpuWritable) {
+        lua_getiuservalue(L, -1, 1);
+        BOOL sameContext = lua_touserdata(L, -1) == scope->context;
+        lua_pop(L, 1);
+        luaL_argcheck(L, sameContext, 3, "compute buffer belongs to another Metal context");
+    }
     __unsafe_unretained id<MTLBuffer> buffer = (__bridge id<MTLBuffer>)storage->handle.object;
     luaL_argcheck(L, slot >= 0 && slot < SlotCount, 2, "slot must be 0 through 7");
     luaL_argcheck(L, offset >= 0 && (NSUInteger)offset < buffer.length && offset % 256 == 0,
@@ -627,6 +614,7 @@ static int drawIndexed(lua_State *L) {
     lua_Integer offset = luaL_optinteger(L, 6, 0);
     NSUInteger instances = instanceCount(L, 7);
     BufferStorage *storage = bufferStorage(L, 5);
+    if (storage->gpuWritable) return luaL_argerror(L, 5, "index data requires a CPU-owned buffer");
     __unsafe_unretained id<MTLBuffer> buffer = (__bridge id<MTLBuffer>)storage->handle.object;
     NSUInteger size = wide ? sizeof(uint32_t) : sizeof(uint16_t);
     luaL_argcheck(L, offset >= 0 && offset % size == 0 && (NSUInteger)offset <= buffer.length &&
@@ -762,8 +750,8 @@ void lm_release_frame(lua_State *L, id<MTLCommandBuffer> command) {
     lua_rawsetp(L, LUA_REGISTRYINDEX, key);
 }
 
-// The table on top holds all Lua resources used by this render or blit encoder.
-static void pinFrameResources(lua_State *L, Context *context) {
+// The table on top holds all Lua resources used by this pass.
+void pinFrameResources(lua_State *L, Context *context) {
     const void *key = (__bridge const void *)context->frameCommand;
     lua_rawgetp(L, LUA_REGISTRYINDEX, key);
     if (lua_isnil(L, -1)) {
@@ -777,7 +765,7 @@ static void pinFrameResources(lua_State *L, Context *context) {
     lua_pop(L, 1);
 }
 
-static void checkFramePass(lua_State *L, Context *context) {
+void checkFramePass(lua_State *L, Context *context) {
     if (context->frameFailed || context->presented) luaL_error(L, "Metal frame has already ended");
     if (context->framePasses >= 16) luaL_error(L, "Metal frame pass limit reached");
 }
@@ -828,6 +816,7 @@ static int encodePass(lua_State *L, Context *context, Pipeline *pipeline, CFType
         id<MTLRenderCommandEncoder> encoder = [command renderCommandEncoderWithDescriptor:pass];
         if (!encoder) strlcpy(failure, "Unable to allocate Metal render target", sizeof(failure));
         else {
+            scope->context = context;
             scope->target = destination;
             scope->encoder = encoder;
             usePipeline(scope, pipeline);
@@ -1026,6 +1015,7 @@ int luaopen_metal(lua_State *L) {
     lua_setfield(L, -2, "__index");
     lua_pop(L, 1);
     metatable(L, PIPELINE, releasePipeline);
+    metatable(L, COMPUTE_PIPELINE, releaseHandle);
     metatable(L, DEPTH, releaseHandle);
     metatable(L, SAMPLER, releaseHandle);
     metatable(L, TEXTURE, releaseHandle);
@@ -1064,6 +1054,7 @@ int luaopen_metal(lua_State *L) {
     lua_pushvalue(L, -1);
     lua_rawsetp(L, LUA_REGISTRYINDEX, &contextKey);
     const luaL_Reg functions[] = {
+        {"makeComputePipelineState", makeComputePipeline}, {"compute", compute}, {"makeComputeBuffer", makeComputeBuffer},
         {"makeBuffer", makeBuffer}, {"makeRenderPipelineState", makePipeline}, {"makeTexture", makeTexture},
         {"makeSamplerState", makeSampler}, {"render", render}, {"renderInto", renderInto}, {"present", present}, {NULL, NULL}
     };

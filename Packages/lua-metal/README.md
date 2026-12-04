@@ -107,6 +107,37 @@ encoder:drawIndexedPrimitives("triangle", 36, "uint16", indices, 0, 100)
 
 Both draw methods accept an optional positive integer instance count, defaulting to 1. For indexed draws, pass zero or `nil` for the index byte offset when specifying only the instance count. Each instanced call counts as one draw. Its vertex or index count multiplied by its instance count is charged to the pass's 262144-vertex budget.
 
+## Compute pipelines
+
+[Particles.lua](Examples/Particles.lua) simulates 16,384 particles around a moving attractor. Each frame a kernel advances their positions and velocities in one buffer. A single instanced draw reads that same buffer as its instance stream.
+
+```lua
+local advance = metal.makeComputePipelineState(source, "advance")
+local particles = metal.makeComputeBuffer(initialRecords)
+
+-- Run once per frame, before the draw.
+metal.compute(advance, particleCount, {
+    [0] = particles,                          -- device Particle* at [[buffer(0)]]
+    [1] = string.pack("<f", deltaSeconds)      -- constant float& at [[buffer(1)]]
+})
+metal.present(drawPipeline, function(e)
+    e:setVertexBuffer(1, particles)
+    e:drawPrimitives("point", 0, 1, particleCount)
+end)
+```
+
+`metal.compute(pipeline, threadCount, bindings)` dispatches a one-dimensional grid of 1–262144 threads. Index a record with `uint i [[thread_position_in_grid]]`. The module chooses the threadgroup width. Provide every active MSL buffer slot (0–7) in the bindings table, using its zero-based number as the key.
+
+| Lua binding | Kernel access |
+|---|---|
+| `metal.makeComputeBuffer(packedBytes)` | Initialize persistent GPU data. Kernels may read and write it. Render encoders can bind it as vertex, instance, or fragment data. |
+| `metal.makeBuffer(packedBytes)` | Read-only input to a kernel. The dispatch retains the version current at encoding time, so later Lua writes preserve the submitted input. |
+| Packed Lua string | Read-only uniform shared by all threads, up to 4096 bytes. Supply enough bytes for the reflected MSL value. |
+
+For a buffer binding, supply at least one complete MSL record per dispatched thread. Kernels are responsible for keeping their accesses in range. Compute buffers are initialized once from Lua and updated on the GPU. Use ordinary buffers for Lua `buffer:write` and index data. Both kinds share the same allocation limits.
+
+Call `metal.compute` between passes. In a live frame it consumes one pass and runs in submission order on the same command buffer as presentation. If the host discards the frame before submission, its kernels never update the buffers. Outside a live frame the call waits for completion, so standalone Lua can use the same kernel followed by `metal.render`.
+
 ## Partial buffer updates
 
 `buffer:write(byteOffset, packedBytes)` replaces a byte range in a buffer created by `metal.makeBuffer`. The offset is zero-based and can be unaligned. The buffer keeps its length. An empty string is valid at any offset through the end. An out-of-range write raises a Lua error and preserves the buffer contents.
@@ -139,7 +170,7 @@ end
 
 The view requests 30 frames per second and skips ticks while its previous frame is outstanding. Lua runs on its interpreter thread. Within the callback, `render` and `renderInto` append intermediate passes to the frame. Finish with one `metal.present(pipeline, encode)` pass. The host submits the whole command buffer asynchronously and presents the drawable. A failed encoding callback discards the frame, including earlier passes. Use `readPixels` outside the frame callback.
 
-Each frame allows 16 passes, including one per region upload and one for presentation. Lua-created textures have the limits below. The host supplies the final drawable at its actual pixel size. Native hosts can use `lm_begin_frame`, `lm_end_frame` and `lm_release_frame`; their lifetime and threading contract is in the [public header](Sources/LuaMetal/include/LuaMetal.h).
+Each frame allows 16 passes, including one per compute dispatch, region upload, and presentation. Lua-created textures have the limits below. The host supplies the final drawable at its actual pixel size. Native hosts can use `lm_begin_frame`, `lm_end_frame` and `lm_release_frame`; their lifetime and threading contract is in the [public header](Sources/LuaMetal/include/LuaMetal.h).
 
 ## Encoder methods
 
@@ -155,4 +186,4 @@ Each frame allows 16 passes, including one per region upload and one for present
 
 Primitives are `point`, `line`, `lineStrip`, `triangle`, and `triangleStrip`. Each stage has independent buffer, texture, and sampler slots 0–7. Explicit MSL buffer arguments are fixed-size, read-only, and at most 4096 bytes each. A vertex layout can fetch attributes from a larger buffer. A draw checks the bound data against Metal pipeline reflection.
 
-Each state allows 32 live pipelines, 32 live samplers, and separate 32 MiB budgets for buffers and textures. One buffer accepts up to 4 MiB. Each Lua-created target is at most 2048 × 2048. A pass allows 4096 encoder commands, 256 draws, 262144 total vertices, and 1 MiB of inline uploads. Source is limited to 65536 bytes.
+Each state allows 32 live render and compute pipelines combined, 32 live samplers, and separate 32 MiB budgets for buffers and textures. One buffer accepts up to 4 MiB. Each Lua-created target is at most 2048 × 2048. A pass allows 4096 encoder commands, 256 draws, 262144 total vertices, and 1 MiB of inline uploads. Source is limited to 65536 bytes.
