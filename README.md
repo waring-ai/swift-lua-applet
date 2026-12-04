@@ -54,6 +54,10 @@ In an existing checkout, run `git submodule update --init --recursive` after pul
 The CLua target compiles an explicit subset of the upstream sources alongside its Swift bridge.
 Lua's license is included in LICENSE-Lua.txt.
 
+## Example gallery
+
+From a checkout, run `swift run AppletGallery` to open the macOS gallery. Select a Lua applet or Metal example in the sidebar. **Live** runs the example and **Source** shows its bundled Lua script. Each example has its own files directory under Application Support/AppletGallery.
+
 ## Native Metal rendering
 
 Applets can upload BGRA pixels, blend into a reusable render target, sample it in a second pass, and display the result with `ui.canvas{ texture = result }`. For live drawing, `ui.canvas{ on_frame = draw }` supplies elapsed seconds and drawable pixel dimensions. The [two-pass example](Packages/lua-metal/Examples/TwoPass.lua) animates a filtered sprite and presents it with one GPU submission per frame. The [indexed cubes example](Packages/lua-metal/Examples/IndexedCubes.lua) switches between checkerboard and stripe shaders while two intersecting meshes share one depth attachment. The [instanced cubes example](Packages/lua-metal/Examples/InstancedCubes.lua) draws 100 individually colored cubes with one indexed draw. The [lua-metal package guide](Packages/lua-metal/README.md) includes a complete applet and instructions for loading the same module from stock Lua 5.4.

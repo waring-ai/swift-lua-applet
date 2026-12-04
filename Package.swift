@@ -12,6 +12,7 @@ let package = Package(
     name: "swift-lua-applet",
     platforms: [.macOS(.v15)],
     products: [
+        .executable(name: "AppletGallery", targets: ["AppletGallery"]),
         .library(name: "LuaMetal", targets: ["LuaMetal"]),
         .library(name: "Applets", targets: ["Applets"]),
         .library(name: "LuaSandbox", targets: ["LuaSandbox"]),
@@ -63,6 +64,16 @@ let package = Package(
         ),
         .target(name: "LuaSandbox", dependencies: ["CLua"]),
         .target(name: "Applets", dependencies: ["LuaSandbox", "LuaMetal"], swiftSettings: appSettings),
+        .executableTarget(
+            name: "AppletGallery",
+            dependencies: ["Applets"],
+            path: "Packages/lua-metal",
+            exclude: ["Sources", "Tests", "Package.swift", "README.md", "Makefile", "LICENSE-Lua.txt"],
+            sources: ["Gallery/Sources"],
+            resources: [.copy("Examples"), .copy("Gallery/Applets"), .copy("Gallery/Metal")],
+            swiftSettings: appSettings
+        ),
+        .testTarget(name: "AppletGalleryTests", dependencies: ["AppletGallery"], swiftSettings: appSettings),
         .testTarget(name: "LuaSandboxTests", dependencies: ["LuaSandbox"]),
         .testTarget(name: "AppletsTests", dependencies: ["Applets"], swiftSettings: appSettings),
     ]
