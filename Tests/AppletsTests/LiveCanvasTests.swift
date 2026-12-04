@@ -88,6 +88,92 @@ struct LiveCanvasTests {
     }
 
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func viewportAndScissorMatchAcrossLiveAndOffscreenPasses() throws {
+        let width = 16
+        let height = 12
+        let lua = try LuaState()
+        try lua.installModule("metal", open: luaopen_metal)
+        try lua.run("""
+            local source = [=[
+            #include <metal_stdlib>
+            using namespace metal;
+            struct Vertex { float4 position [[position]]; float2 uv; };
+            vertex Vertex v(uint i [[vertex_id]]) {
+                constexpr float2 corners[] = {float2(-1,-1), float2(3,-1), float2(-1,3)};
+                float2 p = corners[i];
+                return {float4(p, 0, 1), p * float2(0.5, -0.5) + 0.5};
+            }
+            fragment float4 background() { return float4(1, 0, 1, 1); }
+            fragment float4 quadrants(Vertex in [[stage_in]]) {
+                return float4(step(0.5, in.uv.x), step(0.5, in.uv.y), 0, 1);
+            }
+            ]=]
+            local solid = metal.makeRenderPipelineState(source, "v", "background")
+            local pattern = metal.makeRenderPipelineState(source, "v", "quadrants")
+            local function draw(e) e:drawPrimitives("triangle", 0, 3) end
+            local escaped
+            local function drawPanel(e)
+                escaped = e
+                e:setViewport(5.75, 1.75, 8, 6)
+                e:setScissorRect(16, 12, 0, 0)
+                e:setRenderPipelineState(pattern)
+                draw(e)
+                e:setScissorRect(7, 2, 5, 4)
+                assert(not pcall(e.setViewport, e, 0/0, 0, 2, 2))
+                assert(not pcall(e.setViewport, e, 0, 0, math.huge, 2))
+                assert(not pcall(e.setViewport, e, 15, 0, 2, 2))
+                assert(not pcall(e.setScissorRect, e, 0.5, 0, 1, 1))
+                assert(not pcall(e.setScissorRect, e, -1, 0, 1, 1))
+                assert(not pcall(e.setScissorRect, e, 0, 1, 1, math.maxinteger))
+                draw(e)
+            end
+            scene = {image = metal.render(solid, 16, 12, draw)}
+            function offscreen(panel)
+                metal.renderInto(panel and solid or pattern, scene.image, panel and drawPanel or draw, "load")
+            end
+            function live(panel)
+                metal.present(panel and solid or pattern, function(e)
+                    draw(e)
+                    if panel then drawPanel(e) end
+                end)
+            end
+            function checkExpired()
+                assert(not pcall(escaped.setViewport, escaped, 0, 0, 1, 1))
+                assert(not pcall(escaped.setScissorRect, escaped, 0, 0, 1, 1))
+            end
+            """, name: "viewport and scissor")
+
+        let drawable = try target(width: width, height: height)
+        let offscreen = try #require(lua.withNativeField(in: "scene", key: "image", lm_texture) ?? nil)
+        for panel in [true, false] {
+            try lua.call("offscreen", [.bool(panel)])
+            try lua.withNativeState { state in
+                let command = try encodeFrame(state, to: drawable) { try lua.call("live", [.bool(panel)]) }
+                command.commit()
+                command.waitUntilCompleted()
+                defer { lm_release_frame(state, command) }
+                try #require(command.status == .completed)
+            }
+            var expected: [UInt8] = []
+            // Pixel centers first cross the panel's quadrant boundaries at (10.5, 5.5).
+            let midX = panel ? 10 : width / 2
+            let midY = panel ? 5 : height / 2
+            for y in 0..<height {
+                for x in 0..<width {
+                    if panel && (!(7..<12).contains(x) || !(2..<6).contains(y)) {
+                        expected += [255, 0, 255, 255]
+                    } else {
+                        expected += [0, y >= midY ? 255 : 0, x >= midX ? 255 : 0, 255]
+                    }
+                }
+            }
+            #expect(try pixels(offscreen, width: width, height: height) == expected)
+            #expect(try pixels(drawable, width: width, height: height) == expected)
+        }
+        try lua.call("checkExpired")
+    }
+
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
     func atlasRegionChangesOnlyInTheFrameThatUploadsIt() throws {
         let width = 8, height = 5
         let before = try target(width: width, height: height)

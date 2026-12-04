@@ -176,6 +176,13 @@ public nonisolated enum AppletReference {
         `encoder:drawPrimitives("triangle", 0, 3)` calls. Other primitive types are point, line,
         lineStrip and triangleStrip. Texture canvases show the completed pass on applet redraws.
 
+        Use `encoder:setViewport(x, y, width, height)` to place a scene inside a target.
+        Viewports support fractional pixels, positive dimensions, and a depth range of 0 to 1.
+        Use `encoder:setScissorRect(x, y, width, height)` to clip subsequent draws to whole pixels.
+        A zero-width or zero-height scissor clips the entire draw. Both rectangles must fit inside
+        the target and use its top-left pixel origin. They survive pipeline switches and start
+        at full target size in each new pass.
+
         For indexed meshes, pass a table as the fourth pipeline argument. For example,
         `{depth = "less", vertexLayout = {slot = 0, stride = 12, attributes = {{format = "float3", offset = 0}}}}`
         reads a packed position per vertex for MSL `[[attribute(0)]]`. List attributes in shader order.

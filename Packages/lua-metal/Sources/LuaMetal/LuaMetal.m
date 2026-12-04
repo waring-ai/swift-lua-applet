@@ -445,6 +445,34 @@ static int setRenderPipelineState(lua_State *L) {
     return 0;
 }
 
+static int setViewport(lua_State *L) {
+    Encoding *scope = active(L);
+    __unsafe_unretained id<MTLTexture> target = (__bridge id<MTLTexture>)scope->target;
+    double x = luaL_checknumber(L, 2), y = luaL_checknumber(L, 3);
+    double width = luaL_checknumber(L, 4), height = luaL_checknumber(L, 5);
+    luaL_argcheck(L, x >= 0 && x < target.width, 2, "viewport x outside render target");
+    luaL_argcheck(L, y >= 0 && y < target.height, 3, "viewport y outside render target");
+    luaL_argcheck(L, width > 0 && width <= target.width - x, 4, "viewport width outside render target");
+    luaL_argcheck(L, height > 0 && height <= target.height - y, 5, "viewport height outside render target");
+    [scope->encoder setViewport:(MTLViewport){x, y, width, height, 0, 1}];
+    return 0;
+}
+
+static int setScissorRect(lua_State *L) {
+    Encoding *scope = active(L);
+    __unsafe_unretained id<MTLTexture> target = (__bridge id<MTLTexture>)scope->target;
+    lua_Integer x = luaL_checkinteger(L, 2), y = luaL_checkinteger(L, 3);
+    lua_Integer width = luaL_checkinteger(L, 4), height = luaL_checkinteger(L, 5);
+    luaL_argcheck(L, x >= 0 && (NSUInteger)x <= target.width, 2, "scissor x outside render target");
+    luaL_argcheck(L, y >= 0 && (NSUInteger)y <= target.height, 3, "scissor y outside render target");
+    luaL_argcheck(L, width >= 0 && (NSUInteger)width <= target.width - (NSUInteger)x,
+                  4, "scissor width outside render target");
+    luaL_argcheck(L, height >= 0 && (NSUInteger)height <= target.height - (NSUInteger)y,
+                  5, "scissor height outside render target");
+    [scope->encoder setScissorRect:(MTLScissorRect){x, y, width, height}];
+    return 0;
+}
+
 static int setBuffer(lua_State *L, BOOL vertex) {
     Encoding *scope = active(L);
     lua_Integer slot = luaL_checkinteger(L, 2);
@@ -1013,6 +1041,7 @@ int luaopen_metal(lua_State *L) {
     luaL_getmetatable(L, ENCODER);
     const luaL_Reg methods[] = {
         {"setRenderPipelineState", setRenderPipelineState},
+        {"setViewport", setViewport}, {"setScissorRect", setScissorRect},
         {"setVertexTexture", setVertexTexture}, {"setFragmentTexture", setFragmentTexture},
         {"setVertexSamplerState", setVertexSampler}, {"setFragmentSamplerState", setFragmentSampler},
         {"setVertexBuffer", setVertexBuffer}, {"setFragmentBuffer", setFragmentBuffer},

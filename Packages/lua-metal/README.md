@@ -29,6 +29,20 @@ end
 
 Outside a live frame, `metal.render(pipeline, width, height, encode)` clears a new BGRA8Unorm texture, calls the Lua function with a live Metal render command encoder, then submits the command buffer and waits for completion. An encoding error discards the pass. The encoder expires when the callback returns. The resulting texture can be displayed by an applet or retrieved by an embedding host using `lm_texture`. Lua can call `texture:readPixels()` for a tightly packed BGRA byte string in Metal row order. Reuse textures and pipelines across UI redraws.
 
+## Viewport and scissor
+
+Use `encoder:setViewport(x, y, width, height)` to map scene coordinates into a rectangle on the target. It accepts fractional pixel values and positive dimensions. The depth range is 0 to 1. Use `encoder:setScissorRect(x, y, width, height)` to clip subsequent draws to a rectangle of whole pixels. A scissor with zero width or height clips the entire draw.
+
+Both rectangles use top-left target coordinates and must fit inside the current attachment. Each pass starts with both covering the full target. You can change either between draws, including across pipeline switches. For example, on a 320 × 180 texture, this draws a minimap and preserves its border and the surrounding scene:
+
+```lua
+metal.renderInto(mapPipeline, sceneTexture, function(e)
+    e:setViewport(208, 8, 104, 72)
+    e:setScissorRect(210, 10, 100, 68)
+    drawMap(e)
+end, "load")
+```
+
 ## Textures and two-pass rendering
 
 [TwoPass.lua](Examples/TwoPass.lua) is a complete applet. It uploads a four-pixel sprite, blends it over blue, then samples the composite with linear filtering and animates its red and green channels directly on a MetalKit drawable.
