@@ -1,6 +1,6 @@
 # lua-metal
 
-A native Lua 5.4 module for offscreen rendering on macOS 15 and later. It uses the system Metal device. Pipelines, buffers, textures, and render encoders are Lua userdata.
+A native Lua 5.4 module for offscreen rendering on macOS 15 and later. It uses the system Metal device. Pipelines, buffers, textures, samplers, and render encoders are Lua userdata.
 
 For a standard Lua 5.4 interpreter, run `make` in this directory, then run `local metal = require("metal")` from that directory. Swift and Objective-C hosts can link the SwiftPM product `LuaMetal` and register `luaopen_metal` with their own Lua 5.4 state. The private headers match stock Lua 5.4.8 with its default number types. The host supplies the interpreter. Applets already have a global `metal` module.
 
@@ -29,12 +29,27 @@ end
 
 `metal.render(pipeline, width, height, encode)` clears a new BGRA8Unorm texture, calls the Lua function with a live Metal render command encoder, then submits the command buffer and waits for completion. An encoding error discards the pass. The encoder expires when the callback returns. The resulting texture can be displayed by an applet or retrieved by an embedding host using `lm_texture`. Lua can call `texture:readPixels()` for a tightly packed BGRA byte string in Metal row order. Reuse textures and pipelines across UI redraws.
 
+## Textures and two-pass rendering
+
+[TwoPass.lua](Examples/TwoPass.lua) is a complete applet. It uploads a four-pixel sprite, blends it over blue, then samples the composite with linear filtering and swaps its red and green channels for display.
+
+| Lua API | Behavior |
+|---|---|
+| `metal.makeTexture(width, height, bgraBytes)` | Upload exactly four bytes per pixel in B, G, R, A order, with the top row first and no row padding. Both uploaded and rendered textures can be sampled or reused as destinations. |
+| `metal.makeSamplerState(filter, address)` | Use `"nearest"` (default) or `"linear"` filtering. Both axes use `"clampToEdge"` (default), `"repeat"`, or `"mirrorRepeat"`. Coordinates are normalized. |
+| `metal.makeRenderPipelineState(source, vertex, fragment, blend)` | The default `"replace"` overwrites destination pixels. Choose `"alpha"` for straight-alpha shader output or `"premultipliedAlpha"` for premultiplied output. Both composite source over destination. |
+| `metal.renderInto(pipeline, target, encode, loadAction)` | Draw into an existing texture and return the same userdata. The default `"load"` preserves existing pixels for blending. Use `"clear"` to start over. An error in the callback discards its unsubmitted draws. |
+
+Use separate input and output textures within a pass. A later pass may sample a completed destination. Calls to `render` and `renderInto` wait for the GPU, so the intermediate texture stays on the GPU between calls without a Lua pixel readback.
+
 | Encoder method | Arguments |
 |---|---|
 | `setVertexBytes`, `setFragmentBytes` | Zero-based slot and a packed binary string of 1–4096 bytes |
 | `setVertexBuffer`, `setFragmentBuffer` | Slot, buffer created by `metal.makeBuffer(bytes)`, optional 256-byte-aligned byte offset |
+| `setVertexTexture`, `setFragmentTexture` | Slot and a texture for a read-only MSL `texture2d<float>` or `texture2d<half>` |
+| `setVertexSamplerState`, `setFragmentSamplerState` | Slot and a sampler from `metal.makeSamplerState` |
 | `drawPrimitives` | Primitive name, zero-based vertex start, vertex count |
 
-Primitives are `point`, `line`, `lineStrip`, `triangle`, and `triangleStrip`. Each stage supports slots 0–7 for fixed-size, read-only shader inputs up to 4096 bytes each. A draw checks the bound data against Metal pipeline reflection.
+Primitives are `point`, `line`, `lineStrip`, `triangle`, and `triangleStrip`. Each stage has independent buffer, texture, and sampler slots 0–7. Shader buffer inputs are fixed-size, read-only, and at most 4096 bytes each. A draw checks the bound data against Metal pipeline reflection.
 
-Each state allows 32 live pipelines and separate 32 MiB budgets for buffers and render targets. One buffer accepts up to 4 MiB. Each target is at most 2048 × 2048. A pass allows 4096 encoder commands, 256 draws, 262144 total vertices, and 1 MiB of inline uploads. Source is limited to 65536 bytes. This version covers color rendering. Compute, depth attachments, indexed drawing, and shader texture sampling are outside this initial API.
+Each state allows 32 live pipelines, 32 live samplers, and separate 32 MiB budgets for buffers and textures. One buffer accepts up to 4 MiB. Each target is at most 2048 × 2048. A pass allows 4096 encoder commands, 256 draws, 262144 total vertices, and 1 MiB of inline uploads. Source is limited to 65536 bytes. This version covers color rendering. Compute, depth attachments, and indexed drawing remain outside the API.

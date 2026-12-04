@@ -5,6 +5,7 @@
 #define PIPELINE "lua-metal.pipeline"
 #define BUFFER "lua-metal.buffer"
 #define TEXTURE "lua-metal.texture"
+#define SAMPLER "lua-metal.sampler"
 #define ENCODER "lua-metal.encoder"
 #define CONTEXT "lua-metal.context"
 enum { SlotCount = 8, MaxBytes = 4096, TextureBudget = 32 << 20 };
@@ -16,21 +17,27 @@ typedef struct {
 } MetalHandle;
 
 typedef struct {
+    NSUInteger buffers[SlotCount];
+    BOOL textures[SlotCount], samplers[SlotCount];
+} StageBindings;
+
+typedef struct {
     MetalHandle handle;
-    NSUInteger vertex[SlotCount], fragment[SlotCount];
+    StageBindings vertex, fragment;
 } Pipeline;
 
 typedef struct {
     __unsafe_unretained id<MTLRenderCommandEncoder> encoder;
+    CFTypeRef target;
     Pipeline *pipeline;
     NSUInteger commands;
-    NSUInteger vertex[SlotCount], fragment[SlotCount];
+    StageBindings vertex, fragment;
     NSUInteger draws, vertices, uploadedBytes;
 } Encoding;
 
 typedef struct {
     CFTypeRef queue;
-    size_t textureBytes, bufferBytes, pipelines;
+    size_t textureBytes, bufferBytes, pipelines, samplers;
     BOOL rendering;
 } Context;
 
@@ -67,15 +74,32 @@ static id<MTLCommandQueue> queueFor(Context *context) {
     return (__bridge id<MTLCommandQueue>)context->queue;
 }
 
-static BOOL bindings(NSArray<id<MTLBinding>> *bindings, NSUInteger sizes[SlotCount]) {
+static BOOL bindings(NSArray<id<MTLBinding>> *bindings, StageBindings *stage) {
     for (id<MTLBinding> binding in bindings) {
         if (!binding.used) continue;
-        if (binding.type != MTLBindingTypeBuffer || binding.index >= SlotCount ||
-            binding.access != MTLBindingAccessReadOnly) return NO;
-        id<MTLBufferBinding> buffer = (id<MTLBufferBinding>)binding;
-        if (!buffer.bufferDataSize || buffer.bufferDataSize > MaxBytes ||
-            buffer.bufferDataType == MTLDataTypePointer) return NO;
-        sizes[binding.index] = buffer.bufferDataSize;
+        NSUInteger slot = binding.index;
+        if (slot >= SlotCount || binding.access != MTLBindingAccessReadOnly) return NO;
+        switch (binding.type) {
+            case MTLBindingTypeBuffer: {
+                id<MTLBufferBinding> buffer = (id<MTLBufferBinding>)binding;
+                if (!buffer.bufferDataSize || buffer.bufferDataSize > MaxBytes ||
+                    buffer.bufferDataType == MTLDataTypePointer) return NO;
+                stage->buffers[slot] = buffer.bufferDataSize;
+                break;
+            }
+            case MTLBindingTypeTexture: {
+                id<MTLTextureBinding> texture = (id<MTLTextureBinding>)binding;
+                if (texture.textureType != MTLTextureType2D || texture.isDepthTexture || texture.arrayLength != 1 ||
+                    (texture.textureDataType != MTLDataTypeFloat && texture.textureDataType != MTLDataTypeHalf)) return NO;
+                stage->textures[slot] = YES;
+                break;
+            }
+            case MTLBindingTypeSampler:
+                stage->samplers[slot] = YES;
+                break;
+            default:
+                return NO;
+        }
     }
     return YES;
 }
@@ -87,6 +111,8 @@ static int makePipeline(lua_State *L) {
     const char *vertex = luaL_checkstring(L, 2);
     const char *fragment = luaL_checkstring(L, 3);
     luaL_argcheck(L, length && length <= 65536, 1, "expected 1 to 65536 bytes of Metal source");
+    static const char *const blends[] = {"replace", "alpha", "premultipliedAlpha", NULL};
+    int blend = luaL_checkoption(L, 4, "replace", blends);
     if (context->pipelines >= 32) lua_gc(L, LUA_GCCOLLECT);
     if (context->pipelines >= 32) return luaL_error(L, "Metal pipeline limit reached");
     char failure[2048] = {0};
@@ -104,7 +130,15 @@ static int makePipeline(lua_State *L) {
             MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
             desc.vertexFunction = [library newFunctionWithName:vertexName];
             desc.fragmentFunction = [library newFunctionWithName:fragmentName];
-            desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            MTLRenderPipelineColorAttachmentDescriptor *color = desc.colorAttachments[0];
+            color.pixelFormat = MTLPixelFormatBGRA8Unorm;
+            if (blend) {
+                color.blendingEnabled = YES;
+                color.sourceRGBBlendFactor = blend == 1 ? MTLBlendFactorSourceAlpha : MTLBlendFactorOne;
+                color.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+                color.sourceAlphaBlendFactor = MTLBlendFactorOne;
+                color.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            }
             MTLRenderPipelineReflection *reflection = nil;
             id<MTLRenderPipelineState> state = nil;
             if (desc.vertexFunction && desc.fragmentFunction &&
@@ -114,9 +148,9 @@ static int makePipeline(lua_State *L) {
                                                           reflection:&reflection error:&error];
             }
             if (!state) strlcpy(failure, error.localizedDescription.UTF8String ?: "Invalid Metal entry points", sizeof(failure));
-            else if (!reflection || !bindings(reflection.vertexBindings, pipeline->vertex) ||
-                     !bindings(reflection.fragmentBindings, pipeline->fragment)) {
-                strlcpy(failure, "Shaders accept fixed-size read-only buffers at slots 0 through 7", sizeof(failure));
+            else if (!reflection || !bindings(reflection.vertexBindings, &pipeline->vertex) ||
+                     !bindings(reflection.fragmentBindings, &pipeline->fragment)) {
+                strlcpy(failure, "Shaders accept fixed-size read-only buffers, color texture2d inputs and samplers at slots 0 through 7", sizeof(failure));
             } else {
                 pipeline->handle = (MetalHandle){ CFRetain((__bridge CFTypeRef)state), 1, &context->pipelines };
                 context->pipelines++;
@@ -144,10 +178,10 @@ static int setBytes(lua_State *L, BOOL vertex) {
     scope->uploadedBytes += count;
     if (vertex) {
         [scope->encoder setVertexBytes:bytes length:count atIndex:slot];
-        scope->vertex[slot] = count;
+        scope->vertex.buffers[slot] = count;
     } else {
         [scope->encoder setFragmentBytes:bytes length:count atIndex:slot];
-        scope->fragment[slot] = count;
+        scope->fragment.buffers[slot] = count;
     }
     return 0;
 }
@@ -172,6 +206,15 @@ static int makeBuffer(lua_State *L) {
     return handle->object ? 1 : luaL_error(L, "Unable to allocate Metal buffer");
 }
 
+// Keep encoded resources charged to the Lua state until the command finishes.
+static void pinResource(lua_State *L) {
+    lua_getiuservalue(L, 1, 1);
+    lua_pushvalue(L, 3);
+    lua_pushboolean(L, 1);
+    lua_rawset(L, -3);
+    lua_pop(L, 1);
+}
+
 static int setBuffer(lua_State *L, BOOL vertex) {
     Encoding *scope = active(L);
     lua_Integer slot = luaL_checkinteger(L, 2);
@@ -181,12 +224,13 @@ static int setBuffer(lua_State *L, BOOL vertex) {
     luaL_argcheck(L, slot >= 0 && slot < SlotCount, 2, "slot must be 0 through 7");
     luaL_argcheck(L, offset >= 0 && (NSUInteger)offset < buffer.length && offset % 256 == 0,
                   4, "offset must be inside the buffer and aligned to 256 bytes");
+    pinResource(L);
     if (vertex) {
         [scope->encoder setVertexBuffer:buffer offset:offset atIndex:slot];
-        scope->vertex[slot] = buffer.length - offset;
+        scope->vertex.buffers[slot] = buffer.length - offset;
     } else {
         [scope->encoder setFragmentBuffer:buffer offset:offset atIndex:slot];
-        scope->fragment[slot] = buffer.length - offset;
+        scope->fragment.buffers[slot] = buffer.length - offset;
     }
     return 0;
 }
@@ -196,6 +240,71 @@ static int setFragmentBuffer(lua_State *L) { return setBuffer(L, NO); }
 
 static int setVertexBytes(lua_State *L) { return setBytes(L, YES); }
 static int setFragmentBytes(lua_State *L) { return setBytes(L, NO); }
+
+static int makeSampler(lua_State *L) {
+    static const char *const filters[] = {"nearest", "linear", NULL};
+    static const char *const addresses[] = {"clampToEdge", "repeat", "mirrorRepeat", NULL};
+    static const MTLSamplerAddressMode modes[] = {
+        MTLSamplerAddressModeClampToEdge, MTLSamplerAddressModeRepeat, MTLSamplerAddressModeMirrorRepeat
+    };
+    Context *context = lua_touserdata(L, lua_upvalueindex(1));
+    int filter = luaL_checkoption(L, 1, "nearest", filters);
+    int address = luaL_checkoption(L, 2, "clampToEdge", addresses);
+    if (context->samplers >= 32) lua_gc(L, LUA_GCCOLLECT);
+    if (context->samplers >= 32) return luaL_error(L, "Metal sampler limit reached");
+    MetalHandle *handle = newHandle(L, SAMPLER, sizeof(MetalHandle));
+    @autoreleasepool {
+        MTLSamplerDescriptor *desc = [MTLSamplerDescriptor new];
+        desc.minFilter = desc.magFilter = filter ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+        desc.sAddressMode = desc.tAddressMode = modes[address];
+        id<MTLSamplerState> sampler = [queueFor(context).device newSamplerStateWithDescriptor:desc];
+        if (sampler) {
+            *handle = (MetalHandle){ CFRetain((__bridge CFTypeRef)sampler), 1, &context->samplers };
+            context->samplers++;
+        }
+    }
+    return handle->object ? 1 : luaL_error(L, "Unable to allocate Metal sampler");
+}
+
+static int bindTexture(lua_State *L, BOOL vertex) {
+    Encoding *scope = active(L);
+    lua_Integer slot = luaL_checkinteger(L, 2);
+    MetalHandle *handle = luaL_checkudata(L, 3, TEXTURE);
+    luaL_argcheck(L, slot >= 0 && slot < SlotCount, 2, "slot must be 0 through 7");
+    luaL_argcheck(L, handle->object != scope->target, 3, "cannot sample the active render target");
+    pinResource(L);
+    id<MTLTexture> texture = (__bridge id<MTLTexture>)handle->object;
+    if (vertex) {
+        [scope->encoder setVertexTexture:texture atIndex:slot];
+        scope->vertex.textures[slot] = YES;
+    } else {
+        [scope->encoder setFragmentTexture:texture atIndex:slot];
+        scope->fragment.textures[slot] = YES;
+    }
+    return 0;
+}
+
+static int bindSampler(lua_State *L, BOOL vertex) {
+    Encoding *scope = active(L);
+    lua_Integer slot = luaL_checkinteger(L, 2);
+    MetalHandle *handle = luaL_checkudata(L, 3, SAMPLER);
+    luaL_argcheck(L, slot >= 0 && slot < SlotCount, 2, "slot must be 0 through 7");
+    pinResource(L);
+    id<MTLSamplerState> sampler = (__bridge id<MTLSamplerState>)handle->object;
+    if (vertex) {
+        [scope->encoder setVertexSamplerState:sampler atIndex:slot];
+        scope->vertex.samplers[slot] = YES;
+    } else {
+        [scope->encoder setFragmentSamplerState:sampler atIndex:slot];
+        scope->fragment.samplers[slot] = YES;
+    }
+    return 0;
+}
+
+static int setVertexTexture(lua_State *L) { return bindTexture(L, YES); }
+static int setFragmentTexture(lua_State *L) { return bindTexture(L, NO); }
+static int setVertexSampler(lua_State *L) { return bindSampler(L, YES); }
+static int setFragmentSampler(lua_State *L) { return bindSampler(L, NO); }
 
 static int draw(lua_State *L) {
     static const char *const modes[] = {"point", "line", "lineStrip", "triangle", "triangleStrip", NULL};
@@ -208,8 +317,15 @@ static int draw(lua_State *L) {
     luaL_argcheck(L, count > 0 && count <= 65535, 4, "invalid vertex count");
     if (scope->draws >= 256 || scope->vertices + count > 262144) return luaL_error(L, "Metal draw limit reached");
     for (int i = 0; i < SlotCount; i++) {
-        if (scope->vertex[i] < scope->pipeline->vertex[i] || scope->fragment[i] < scope->pipeline->fragment[i])
+        if (scope->vertex.buffers[i] < scope->pipeline->vertex.buffers[i] ||
+            scope->fragment.buffers[i] < scope->pipeline->fragment.buffers[i])
             return luaL_error(L, "missing or short Metal shader buffer at slot %d", i);
+        if ((scope->pipeline->vertex.textures[i] && !scope->vertex.textures[i]) ||
+            (scope->pipeline->fragment.textures[i] && !scope->fragment.textures[i]))
+            return luaL_error(L, "missing Metal shader texture at slot %d", i);
+        if ((scope->pipeline->vertex.samplers[i] && !scope->vertex.samplers[i]) ||
+            (scope->pipeline->fragment.samplers[i] && !scope->fragment.samplers[i]))
+            return luaL_error(L, "missing Metal shader sampler at slot %d", i);
     }
     scope->draws++;
     scope->vertices += count;
@@ -217,41 +333,74 @@ static int draw(lua_State *L) {
     return 0;
 }
 
-static int render(lua_State *L) {
-    Context *context = lua_touserdata(L, lua_upvalueindex(1));
-    Pipeline *pipeline = luaL_checkudata(L, 1, PIPELINE);
-    lua_Integer width = luaL_checkinteger(L, 2), height = luaL_checkinteger(L, 3);
-    luaL_argcheck(L, width > 0 && width <= 2048, 2, "width must be 1 through 2048");
-    luaL_argcheck(L, height > 0 && height <= 2048, 3, "height must be 1 through 2048");
-    luaL_checktype(L, 4, LUA_TFUNCTION);
-    if (context->rendering) return luaL_error(L, "nested Metal passes are unavailable");
-    size_t cost = ((width * 4 + 255) & ~(size_t)255) * height;
-    if (cost < 4096) cost = 4096;
+static NSUInteger dimension(lua_State *L, int index) {
+    lua_Integer value = luaL_checkinteger(L, index);
+    luaL_argcheck(L, value > 0 && value <= 2048, index, "texture dimension must be 1 through 2048");
+    return (NSUInteger)value;
+}
+
+// Push the texture and reserve its budget before Lua can run the encoding callback.
+static MetalHandle *allocateTexture(lua_State *L, Context *context, NSUInteger width, NSUInteger height,
+                                    const char *pixels) {
+    size_t cost = MAX(4096, ((width * 4 + 255) & ~(size_t)255) * height);
     if (context->textureBytes + cost > TextureBudget) lua_gc(L, LUA_GCCOLLECT);
-    if (context->textureBytes + cost > TextureBudget) return luaL_error(L, "Metal texture limit reached");
-    MetalHandle *output = newHandle(L, TEXTURE, sizeof(MetalHandle));
-    Encoding *scope = lua_newuserdatauv(L, sizeof(Encoding), 0);
+    if (context->textureBytes + cost > TextureBudget) luaL_error(L, "Metal texture limit reached");
+    MetalHandle *handle = newHandle(L, TEXTURE, sizeof(MetalHandle));
+    @autoreleasepool {
+        id<MTLDevice> device = queueFor(context).device;
+        MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                        width:width height:height mipmapped:NO];
+        desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        if (pixels) desc.storageMode = device.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
+        id<MTLTexture> texture = [device newTextureWithDescriptor:desc];
+        if (texture) {
+            if (pixels) [texture replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0
+                                     withBytes:pixels bytesPerRow:width * 4];
+            *handle = (MetalHandle){ CFRetain((__bridge CFTypeRef)texture), cost, &context->textureBytes };
+            context->textureBytes += cost;
+        }
+    }
+    if (!handle->object) luaL_error(L, "Unable to allocate Metal texture");
+    return handle;
+}
+
+static int makeTexture(lua_State *L) {
+    Context *context = lua_touserdata(L, lua_upvalueindex(1));
+    NSUInteger width = dimension(L, 1), height = dimension(L, 2);
+    size_t length;
+    luaL_checktype(L, 3, LUA_TSTRING);
+    const char *pixels = lua_tolstring(L, 3, &length);
+    luaL_argcheck(L, length == width * height * 4, 3, "expected width * height * 4 tightly packed BGRA bytes");
+    allocateTexture(L, context, width, height, pixels);
+    return 1;
+}
+
+// The destination userdata is on top and remains the result on success.
+static int encodePass(lua_State *L, Context *context, Pipeline *pipeline, MetalHandle *output,
+                      int callback, MTLLoadAction loadAction) {
+    Encoding *scope = lua_newuserdatauv(L, sizeof(Encoding), 1);
     memset(scope, 0, sizeof(*scope));
+    int encoderIndex = lua_gettop(L);
     luaL_setmetatable(L, ENCODER);
-    lua_pushvalue(L, 4);
+    lua_newtable(L);
+    lua_setiuservalue(L, -2, 1);
+    lua_pushvalue(L, callback);
     lua_pushvalue(L, -2);
     BOOL ok = NO;
     char failure[2048] = {0};
     @autoreleasepool {
         id<MTLCommandQueue> queue = queueFor(context);
-        MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                                                                        width:width height:height mipmapped:NO];
-        desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-        id<MTLTexture> texture = [queue.device newTextureWithDescriptor:desc];
+        id<MTLTexture> texture = (__bridge id<MTLTexture>)output->object;
         MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = texture;
-        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[0].loadAction = loadAction;
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
         id<MTLCommandBuffer> command = [queue commandBuffer];
-        id<MTLRenderCommandEncoder> encoder = texture ? [command renderCommandEncoderWithDescriptor:pass] : nil;
+        id<MTLRenderCommandEncoder> encoder = [command renderCommandEncoderWithDescriptor:pass];
         if (!encoder) strlcpy(failure, "Unable to allocate Metal render target", sizeof(failure));
         else {
             [encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)pipeline->handle.object];
+            scope->target = output->object;
             scope->pipeline = pipeline;
             scope->encoder = encoder;
             context->rendering = YES;
@@ -263,19 +412,39 @@ static int render(lua_State *L) {
                 [command commit];
                 [command waitUntilCompleted];
                 if (command.status == MTLCommandBufferStatusCompleted) {
-                    output->object = CFRetain((__bridge CFTypeRef)texture);
-                    output->usage = &context->textureBytes;
-                    output->cost = cost;
-                    context->textureBytes += cost;
                     ok = YES;
                 } else strlcpy(failure, command.error.localizedDescription.UTF8String ?: "Metal command failed", sizeof(failure));
             }
         }
     }
+    lua_pushnil(L);
+    lua_setiuservalue(L, encoderIndex, 1);
     if (failure[0]) return luaL_error(L, "%s", failure);
     if (!ok) return lua_error(L);
     lua_pop(L, 1); // Encoder. The result texture is now on top.
     return 1;
+}
+
+static int render(lua_State *L) {
+    Context *context = lua_touserdata(L, lua_upvalueindex(1));
+    Pipeline *pipeline = luaL_checkudata(L, 1, PIPELINE);
+    NSUInteger width = dimension(L, 2), height = dimension(L, 3);
+    luaL_checktype(L, 4, LUA_TFUNCTION);
+    if (context->rendering) return luaL_error(L, "nested Metal passes are unavailable");
+    MetalHandle *output = allocateTexture(L, context, width, height, NULL);
+    return encodePass(L, context, pipeline, output, 4, MTLLoadActionClear);
+}
+
+static int renderInto(lua_State *L) {
+    static const char *const actions[] = {"load", "clear", NULL};
+    Context *context = lua_touserdata(L, lua_upvalueindex(1));
+    Pipeline *pipeline = luaL_checkudata(L, 1, PIPELINE);
+    MetalHandle *target = luaL_checkudata(L, 2, TEXTURE);
+    luaL_checktype(L, 3, LUA_TFUNCTION);
+    int action = luaL_checkoption(L, 4, "load", actions);
+    if (context->rendering) return luaL_error(L, "nested Metal passes are unavailable");
+    lua_pushvalue(L, 2);
+    return encodePass(L, context, pipeline, target, 3, action ? MTLLoadActionClear : MTLLoadActionLoad);
 }
 
 id<MTLTexture> lm_texture(lua_State *L, int index) {
@@ -335,6 +504,7 @@ int luaopen_metal(lua_State *L) {
     metatable(L, CONTEXT, releaseContext);
     metatable(L, BUFFER, releaseHandle);
     metatable(L, PIPELINE, releaseHandle);
+    metatable(L, SAMPLER, releaseHandle);
     metatable(L, TEXTURE, releaseHandle);
     luaL_getmetatable(L, TEXTURE);
     lua_newtable(L);
@@ -345,6 +515,8 @@ int luaopen_metal(lua_State *L) {
     metatable(L, ENCODER, NULL);
     luaL_getmetatable(L, ENCODER);
     const luaL_Reg methods[] = {
+        {"setVertexTexture", setVertexTexture}, {"setFragmentTexture", setFragmentTexture},
+        {"setVertexSamplerState", setVertexSampler}, {"setFragmentSamplerState", setFragmentSampler},
         {"setVertexBuffer", setVertexBuffer}, {"setFragmentBuffer", setFragmentBuffer},
         {"setVertexBytes", setVertexBytes}, {"setFragmentBytes", setFragmentBytes}, {"drawPrimitives", draw}, {NULL, NULL}
     };
@@ -355,7 +527,10 @@ int luaopen_metal(lua_State *L) {
     Context *context = lua_newuserdatauv(L, sizeof(Context), 0);
     memset(context, 0, sizeof(*context));
     luaL_setmetatable(L, CONTEXT);
-    const luaL_Reg functions[] = {{"makeBuffer", makeBuffer}, {"makeRenderPipelineState", makePipeline}, {"render", render}, {NULL, NULL}};
+    const luaL_Reg functions[] = {
+        {"makeBuffer", makeBuffer}, {"makeRenderPipelineState", makePipeline}, {"makeTexture", makeTexture},
+        {"makeSamplerState", makeSampler}, {"render", render}, {"renderInto", renderInto}, {NULL, NULL}
+    };
     luaL_setfuncs(L, functions, 1);
     return 1;
 }

@@ -56,6 +56,72 @@ struct LuaMetalTests {
         #expect(pixel[0] > 240 && pixel[1] < 15 && pixel[2] < 15 && pixel[3] == 255)
     }
 
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func blendsAndFiltersUploadedPixelsInTwoPasses() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let example = try String(contentsOf: root.appending(path: "Packages/lua-metal/Examples/TwoPass.lua"),
+                                 encoding: .utf8)
+        let checks = """
+            local mixed = string.char(127, 0, 128, 255)
+            assert(composite:readPixels() == mixed .. blue .. string.char(0, 255, 0, 255, 0, 0, 255, 255))
+            local pixels = result:readPixels()
+            assert(pixels:sub(1, 4) == string.char(127, 128, 0, 255))
+            assert(pixels:sub(-4) == string.char(0, 255, 0, 255))
+            local b, g = pixels:byte(32 * 4 + 1, 32 * 4 + 2)
+            assert(b > 127 and b < 255 and g > 0 and g < 128) -- linear interpolation
+
+            local function rejects(expected, fn)
+                local ok, err = pcall(fn)
+                assert(not ok and tostring(err):find(expected, 1, true), tostring(err))
+            end
+            rejects("packed BGRA", function() metal.makeTexture(2, 2, "short") end)
+            rejects("active render target", function()
+                metal.renderInto(blend, composite, function(e) e:setFragmentTexture(0, composite) end)
+            end)
+            rejects("missing Metal shader texture", function()
+                metal.renderInto(blend, composite, function(e)
+                    e:setFragmentSamplerState(0, nearest)
+                    e:drawPrimitives("triangle", 0, 3)
+                end)
+            end)
+            rejects("missing Metal shader sampler", function()
+                metal.renderInto(blend, composite, function(e)
+                    e:setFragmentTexture(0, sprite)
+                    e:drawPrimitives("triangle", 0, 3)
+                end)
+            end)
+            local before = composite:readPixels()
+            rejects("cancel", function()
+                metal.renderInto(blend, composite, function(e)
+                    e:setFragmentTexture(0, sprite)
+                    e:setFragmentSamplerState(0, nearest)
+                    e:drawPrimitives("triangle", 0, 3)
+                    error("cancel")
+                end, "clear")
+            end)
+            assert(composite:readPixels() == before)
+            assert(metal.renderInto(blend, composite, function() end, "clear") == composite)
+            assert(composite:readPixels() ~= before)
+            """
+        let folder = try TemporaryFolder()
+        let url = try folder.write(example + "\n" + checks, to: "Applets/Main.lua")
+        let session = AppletSession(script: url, files: folder.url)
+        defer { session.stop() }
+        await session.reload()
+        #expect(session.problem == nil)
+        let image = try #require(session.tree?.canvasImage)
+        #expect(image.width == 64 && image.height == 64)
+        let context = try #require(CGContext(
+            data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 256,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 64, height: 64))
+        let pixel = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        let bottomLeft = 63 * 256
+        #expect(pixel[bottomLeft] > 240 && pixel[bottomLeft + 1] < 15 && pixel[bottomLeft + 2] < 15)
+    }
+
     @Test
     func rejectsNonTextureCanvasInput() async throws {
         let folder = try TemporaryFolder()

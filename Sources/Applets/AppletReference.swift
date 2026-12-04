@@ -174,6 +174,16 @@ public nonisolated enum AppletReference {
         `encoder:drawPrimitives("triangle", 0, 3)` calls. Other primitive types are point, line,
         lineStrip and triangleStrip. Texture canvases show the completed pass on applet redraws.
 
+        Upload a tightly packed, top-row-first BGRA8 image with `metal.makeTexture(width, height, bytes)`.
+        Bind it with `encoder:setFragmentTexture(slot, texture)` and bind a sampler with
+        `encoder:setFragmentSamplerState(slot, metal.makeSamplerState("linear", "clampToEdge"))`.
+        The vertex stage has matching `setVertexTexture` and `setVertexSamplerState` methods.
+        Samplers also accept "nearest" filtering and "repeat" or "mirrorRepeat" addressing.
+        Pass "alpha" or "premultipliedAlpha" as the fourth pipeline argument for source-over blending.
+        Use `metal.renderInto(pipeline, target, encode)` to draw over existing pixels. Pass "clear" as the
+        fourth argument to clear first. A subsequent pass can sample the target as an ordinary texture.
+        Within each pass, bind distinct textures for the source and destination.
+
         ## Metal canvas
 
         `ui.canvas` draws a depth-tested triangle list on the Mac's GPU. Supply Metal Shading Language
