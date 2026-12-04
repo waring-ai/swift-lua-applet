@@ -218,6 +218,13 @@ public nonisolated enum AppletReference {
         keeping the current bindings and depth contents. The initial pipeline determines whether
         the pass has depth. All pipelines in it must use "none", or all must use "less" or "lessEqual".
 
+        For shadow mapping, allocate a persistent map with `metal.makeDepthTexture(width, height)`.
+        Compile the light's vertex function with `metal.makeDepthPipelineState(source, vertexName, options)`.
+        Call `metal.renderDepth(pipeline, map, encode)` to clear depth to 1 and store the nearest surfaces.
+        In the camera pass bind the map to a `depth2d<float>` shader argument and a comparison sampler from
+        `metal.makeSamplerState("linear", "clampToEdge", "lessEqual")`. Use `sample_compare` with the
+        receiver's light-space depth. A live shadow pass shares the frame command buffer with presentation.
+
         Upload a tightly packed, top-row-first BGRA8 image with `metal.makeTexture(width, height, bytes)`.
         To replace pixels in an uploaded or rendered texture, call
         `texture:writeRegion(x, y, width, height, bgraBytes)` between render passes.

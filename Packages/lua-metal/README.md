@@ -85,6 +85,30 @@ Depth defaults to `"none"`. With `"less"` or `"lessEqual"`, passing fragments wr
 
 Call `encoder:setRenderPipelineState(otherPipeline)` between draws in `render`, `renderInto`, or `present`. The switch preserves color, depth, and bound resources. Each draw checks the current bindings against its pipeline’s shader arguments and vertex layout. The first pipeline determines whether the pass has a depth attachment. Within a depth-tested pass you can switch between `"less"` and `"lessEqual"`. In a color-only pass every pipeline must use `"none"`. An incompatible switch raises a Lua error and leaves the previous pipeline active.
 
+## Shadow mapping
+
+[ShadowGarden.lua](Examples/ShadowGarden.lua) draws nine instanced cubes onto a 512 × 512 shadow map, then lights the cubes and floor using that map. The directional light moves with the frame clock.
+
+```lua
+local shadow = metal.makeDepthTexture(512, 512)
+local caster = metal.makeDepthPipelineState(source, "lightVertex", meshOptions)
+local compare = metal.makeSamplerState("linear", "clampToEdge", "lessEqual")
+
+-- Each frame, draw the geometry in light space before the camera pass.
+metal.renderDepth(caster, shadow, drawCasters)
+metal.present(camera, function(e)
+    e:setFragmentTexture(0, shadow)
+    e:setFragmentSamplerState(0, compare)
+    drawScene(e)
+end)
+```
+
+`makeDepthPipelineState(source, vertexName[, options])` takes a vertex function and the same vertex and instance layouts as a color pipeline. Depth comparison defaults to `"less"` and also accepts `"lessEqual"`. `renderDepth` clears the supplied Depth32Float texture to 1, draws, stores depth, and returns the same texture. Render into a new depth texture before sampling it. Its contents persist between frames and it counts against the texture budget. During a live frame the depth pass occupies one of the 16 passes and is discarded if the frame is abandoned. Outside a frame it waits for GPU completion.
+
+Declare the shader argument as `depth2d<float>`. With normalized top-left UV coordinates, `shadow.sample_compare(compare, uv, receiverDepth - bias)` gives visibility. Use a small bias in light-space depth units to prevent a surface from shadowing itself. The optional third sampler argument selects `"less"` or `"lessEqual"` comparison. Nearest filtering tests one texel. Linear filtering interpolates neighboring comparison results. Bind a separate depth texture as the input when drawing to a shadow map.
+
+To check the same scene in standalone Lua, run `make` and `lua Tests/ShadowGarden.lua` from the package directory using Lua 5.4. The test reads the final camera image at two predicted shadow positions.
+
 ## Instanced drawing
 
 [InstancedCubes.lua](Examples/InstancedCubes.lua) draws a grid of 100 colored cubes in one indexed call. The mesh supplies each corner and its shade. A second buffer supplies one center and color per cube.
@@ -186,7 +210,7 @@ function render()
 end
 ```
 
-The view requests 30 frames per second and skips ticks while its previous frame is outstanding. Lua runs on its interpreter thread. Within the callback, `render` and `renderInto` append intermediate passes to the frame. Finish with one `metal.present(pipeline, encode)` pass. The host submits the whole command buffer asynchronously and presents the drawable. A failed encoding callback discards the frame, including earlier passes. Use `readPixels` outside the frame callback.
+The view requests 30 frames per second and skips ticks while its previous frame is outstanding. Lua runs on its interpreter thread. Within the callback, `render`, `renderDepth` and `renderInto` append intermediate passes to the frame. Finish with one `metal.present(pipeline, encode)` pass. The host submits the whole command buffer asynchronously and presents the drawable. A failed encoding callback discards the frame, including earlier passes. Use `readPixels` outside the frame callback.
 
 Each frame allows 16 passes, including one per compute dispatch, region upload, and presentation. Lua-created textures have the limits below. The host supplies the final drawable at its actual pixel size. Native hosts can use `lm_begin_frame`, `lm_end_frame` and `lm_release_frame`; their lifetime and threading contract is in the [public header](Sources/LuaMetal/include/LuaMetal.h).
 
@@ -194,10 +218,10 @@ Each frame allows 16 passes, including one per compute dispatch, region upload, 
 
 | Encoder method | Arguments |
 |---|---|
-| `setRenderPipelineState` | A pipeline with the same depth attachment format as the initial pipeline |
+| `setRenderPipelineState` | A pipeline with the same color and depth attachment formats as the initial pipeline |
 | `setVertexBytes`, `setFragmentBytes` | Zero-based slot and a packed binary string of 1–4096 bytes |
 | `setVertexBuffer`, `setFragmentBuffer` | Slot, buffer created by `metal.makeBuffer(bytes)`, optional 256-byte-aligned byte offset |
-| `setVertexTexture`, `setFragmentTexture` | Slot and a texture for a read-only MSL `texture2d<float>` or `texture2d<half>` |
+| `setVertexTexture`, `setFragmentTexture` | Slot and a texture for a read-only MSL `texture2d<float>` or `texture2d<half>`, or a depth texture for `depth2d<float>` |
 | `setVertexSamplerState`, `setFragmentSamplerState` | Slot and a sampler from `metal.makeSamplerState` |
 | `drawPrimitives` | Primitive name, zero-based vertex start, vertex count, optional instance count |
 | `drawIndexedPrimitives` | Primitive name, index count, `"uint16"` or `"uint32"`, index buffer, optional byte offset (default 0), optional instance count |

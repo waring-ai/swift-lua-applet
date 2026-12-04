@@ -1,14 +1,18 @@
 #import "LuaMetalInternal.h"
 
+typedef enum { NoTexture, ColorTexture, DepthTexture } TextureBinding;
+
 typedef struct {
     NSUInteger buffers[SlotCount];
-    BOOL textures[SlotCount], samplers[SlotCount];
+    TextureBinding textures[SlotCount];
+    BOOL samplers[SlotCount];
 } StageBindings;
 
 typedef struct {
     MetalHandle handle;
     StageBindings vertex, fragment;
     CFTypeRef depthState;
+    BOOL depthOnly;
     NSUInteger vertexSlot, vertexStride, instanceSlot, instanceStride;
 } Pipeline;
 
@@ -86,9 +90,9 @@ static BOOL bindings(NSArray<id<MTLBinding>> *bindings, StageBindings *stage) {
             }
             case MTLBindingTypeTexture: {
                 id<MTLTextureBinding> texture = (id<MTLTextureBinding>)binding;
-                if (texture.textureType != MTLTextureType2D || texture.isDepthTexture || texture.arrayLength != 1 ||
+                if (texture.textureType != MTLTextureType2D || texture.arrayLength != 1 ||
                     (texture.textureDataType != MTLDataTypeFloat && texture.textureDataType != MTLDataTypeHalf)) return NO;
-                stage->textures[slot] = YES;
+                stage->textures[slot] = texture.isDepthTexture ? DepthTexture : ColorTexture;
                 break;
             }
             case MTLBindingTypeSampler:
@@ -169,51 +173,57 @@ void checkPipelineBudget(lua_State *L, Context *context) {
     if (context->pipelines >= 32) luaL_error(L, "Metal pipeline limit reached");
 }
 
-static int makePipeline(lua_State *L) {
+static int makePipeline(lua_State *L, BOOL depthOnly) {
     Context *context = lua_touserdata(L, lua_upvalueindex(1));
     size_t length;
     const char *bytes = luaL_checklstring(L, 1, &length);
     const char *vertex = luaL_checkstring(L, 2);
-    const char *fragment = luaL_checkstring(L, 3);
+    const char *fragment = depthOnly ? NULL : luaL_checkstring(L, 3);
+    int options = depthOnly ? 3 : 4;
     luaL_argcheck(L, length && length <= 65536, 1, "expected 1 to 65536 bytes of Metal source");
     static const char *const blends[] = {"replace", "alpha", "premultipliedAlpha", NULL};
-    int blend, depth = 0;
+    int blend = 0, depth = depthOnly ? 1 : 0;
     VertexLayout layout = {0}, instances = {0};
-    if (lua_istable(L, 4)) {
-        lua_getfield(L, 4, "blend");
+    if (lua_istable(L, options)) {
+        lua_getfield(L, options, "blend");
         blend = luaL_checkoption(L, -1, "replace", blends);
         lua_pop(L, 1);
+        if (depthOnly && blend) return luaL_error(L, "a depth-only pipeline cannot blend color");
         static const char *const depths[] = {"none", "less", "lessEqual", NULL};
-        lua_getfield(L, 4, "depth");
-        depth = luaL_checkoption(L, -1, "none", depths);
+        lua_getfield(L, options, "depth");
+        depth = luaL_checkoption(L, -1, depthOnly ? "less" : "none", depths);
         lua_pop(L, 1);
-        layout = readLayout(L, 4, "vertexLayout", 0);
-        instances = readLayout(L, 4, "instanceLayout", 1);
+        if (depthOnly && !depth) return luaL_error(L, "a depth-only pipeline requires depth testing");
+        layout = readLayout(L, options, "vertexLayout", 0);
+        instances = readLayout(L, options, "instanceLayout", 1);
         if (instances.count && layout.count && instances.slot == layout.slot)
             return luaL_error(L, "vertex and instance layouts require distinct buffer slots");
         if (layout.count + instances.count > SlotCount)
             return luaL_error(L, "expected at most 8 vertex and instance attributes in total");
+    } else if (depthOnly) {
+        luaL_argcheck(L, lua_isnoneornil(L, options), options, "expected pipeline options table");
     } else {
-        blend = luaL_checkoption(L, 4, "replace", blends);
+        blend = luaL_checkoption(L, options, "replace", blends);
     }
     checkPipelineBudget(L, context);
     char failure[2048] = {0};
     Pipeline *pipeline = newHandle(L, PIPELINE, sizeof(Pipeline));
+    pipeline->depthOnly = depthOnly;
     @autoreleasepool {
         id<MTLDevice> device = queueFor(context).device;
         NSString *source = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
         NSString *vertexName = [NSString stringWithUTF8String:vertex];
-        NSString *fragmentName = [NSString stringWithUTF8String:fragment];
-        if (!device || !source || !vertexName || !fragmentName) {
+        NSString *fragmentName = depthOnly ? nil : [NSString stringWithUTF8String:fragment];
+        if (!device || !source || !vertexName || (!depthOnly && !fragmentName)) {
             strlcpy(failure, "Metal unavailable or shader source/name is invalid UTF-8", sizeof(failure));
         } else {
             NSError *error = nil;
             id<MTLLibrary> library = [device newLibraryWithSource:source options:nil error:&error];
             MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
             desc.vertexFunction = [library newFunctionWithName:vertexName];
-            desc.fragmentFunction = [library newFunctionWithName:fragmentName];
+            if (!depthOnly) desc.fragmentFunction = [library newFunctionWithName:fragmentName];
             MTLRenderPipelineColorAttachmentDescriptor *color = desc.colorAttachments[0];
-            color.pixelFormat = MTLPixelFormatBGRA8Unorm;
+            if (!depthOnly) color.pixelFormat = MTLPixelFormatBGRA8Unorm;
             if (layout.count || instances.count) {
                 MTLVertexDescriptor *vertices = [MTLVertexDescriptor vertexDescriptor];
                 setLayout(vertices, &layout, 0, MTLVertexStepFunctionPerVertex);
@@ -241,9 +251,8 @@ static int makePipeline(lua_State *L) {
             }
             MTLRenderPipelineReflection *reflection = nil;
             id<MTLRenderPipelineState> state = nil;
-            if (desc.vertexFunction && desc.fragmentFunction &&
-                desc.vertexFunction.functionType == MTLFunctionTypeVertex &&
-                desc.fragmentFunction.functionType == MTLFunctionTypeFragment) {
+            if (desc.vertexFunction && desc.vertexFunction.functionType == MTLFunctionTypeVertex &&
+                (depthOnly || (desc.fragmentFunction && desc.fragmentFunction.functionType == MTLFunctionTypeFragment))) {
                 state = [device newRenderPipelineStateWithDescriptor:desc options:MTLPipelineOptionBindingInfo
                                                           reflection:&reflection error:&error];
             }
@@ -251,7 +260,7 @@ static int makePipeline(lua_State *L) {
             else if (depth && !depthState) strlcpy(failure, "Unable to allocate Metal depth state", sizeof(failure));
             else if (!reflection || !bindings(reflection.vertexBindings, &pipeline->vertex) ||
                      !bindings(reflection.fragmentBindings, &pipeline->fragment)) {
-                strlcpy(failure, "Shaders accept fixed-size read-only buffers, color texture2d inputs and samplers at slots 0 through 7", sizeof(failure));
+                strlcpy(failure, "Shaders accept fixed-size read-only buffers, 2D texture inputs and samplers at slots 0 through 7", sizeof(failure));
             } else {
                 if (depthState) pipeline->depthState = CFRetain((__bridge CFTypeRef)depthState);
                 pipeline->handle = (MetalHandle){ CFRetain((__bridge CFTypeRef)state), 1, &context->pipelines };
@@ -261,6 +270,9 @@ static int makePipeline(lua_State *L) {
     }
     return pipeline->handle.object ? 1 : luaL_error(L, "%s", failure);
 }
+
+static int makeRenderPipeline(lua_State *L) { return makePipeline(L, NO); }
+static int makeDepthPipeline(lua_State *L) { return makePipeline(L, YES); }
 
 static Encoding *active(lua_State *L) {
     Encoding *scope = luaL_checkudata(L, 1, ENCODER);
@@ -425,7 +437,9 @@ static void usePipeline(Encoding *scope, Pipeline *pipeline) {
 static int setRenderPipelineState(lua_State *L) {
     Encoding *scope = active(L);
     Pipeline *pipeline = luaL_checkudata(L, 2, PIPELINE);
-    // Color format and sample count are fixed. Depth is the only varying attachment format.
+    if (pipeline->depthOnly) checkResourceOwner(L, 2, scope->context);
+    if (pipeline->depthOnly != scope->pipeline->depthOnly)
+        return luaL_argerror(L, 2, "pipeline color attachment must match the render pass");
     if ((pipeline->depthState != NULL) != (scope->pipeline->depthState != NULL))
         return luaL_argerror(L, 2, "pipeline depth attachment must match the render pass");
     pinResource(L, 2);
@@ -497,12 +511,15 @@ static int makeSampler(lua_State *L) {
     Context *context = lua_touserdata(L, lua_upvalueindex(1));
     int filter = luaL_checkoption(L, 1, "nearest", filters);
     int address = luaL_checkoption(L, 2, "clampToEdge", addresses);
+    static const char *const comparisons[] = {"never", "less", "lessEqual", NULL};
+    int comparison = luaL_checkoption(L, 3, "never", comparisons);
     if (context->samplers >= 32) lua_gc(L, LUA_GCCOLLECT);
     if (context->samplers >= 32) return luaL_error(L, "Metal sampler limit reached");
     MetalHandle *handle = newHandle(L, SAMPLER, sizeof(MetalHandle));
     @autoreleasepool {
         MTLSamplerDescriptor *desc = [MTLSamplerDescriptor new];
         desc.minFilter = desc.magFilter = filter ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+        if (comparison) desc.compareFunction = comparison == 1 ? MTLCompareFunctionLess : MTLCompareFunctionLessEqual;
         desc.sAddressMode = desc.tAddressMode = modes[address];
         id<MTLSamplerState> sampler = [queueFor(context).device newSamplerStateWithDescriptor:desc];
         if (sampler) {
@@ -516,18 +533,20 @@ static int makeSampler(lua_State *L) {
 static int bindTexture(lua_State *L, BOOL vertex) {
     Encoding *scope = active(L);
     lua_Integer slot = luaL_checkinteger(L, 2);
-    MetalHandle *handle = luaL_checkudata(L, 3, TEXTURE);
+    MetalHandle *handle = luaL_testudata(L, 3, DEPTH);
+    BOOL depth = handle != NULL;
+    if (!depth) handle = luaL_checkudata(L, 3, TEXTURE);
     luaL_argcheck(L, slot >= 0 && slot < SlotCount, 2, "slot must be 0 through 7");
     luaL_argcheck(L, handle->object != scope->target, 3, "cannot sample the active render target");
     __unsafe_unretained id<MTLTexture> texture = (__bridge id<MTLTexture>)handle->object;
-    if (texture.usage & MTLTextureUsageShaderWrite) checkResourceOwner(L, 3, scope->context);
+    if (depth || (texture.usage & MTLTextureUsageShaderWrite)) checkResourceOwner(L, 3, scope->context);
     pinResource(L, 3);
     if (vertex) {
         [scope->encoder setVertexTexture:texture atIndex:slot];
-        scope->vertex.textures[slot] = YES;
+        scope->vertex.textures[slot] = depth ? DepthTexture : ColorTexture;
     } else {
         [scope->encoder setFragmentTexture:texture atIndex:slot];
-        scope->fragment.textures[slot] = YES;
+        scope->fragment.textures[slot] = depth ? DepthTexture : ColorTexture;
     }
     return 0;
 }
@@ -580,6 +599,9 @@ static void validateDraw(lua_State *L, Encoding *scope, NSUInteger count, NSUInt
         if ((scope->pipeline->vertex.textures[i] && !scope->vertex.textures[i]) ||
             (scope->pipeline->fragment.textures[i] && !scope->fragment.textures[i]))
             luaL_error(L, "missing Metal shader texture at slot %d", i);
+        if ((pipeline->vertex.textures[i] && pipeline->vertex.textures[i] != scope->vertex.textures[i]) ||
+            (pipeline->fragment.textures[i] && pipeline->fragment.textures[i] != scope->fragment.textures[i]))
+            luaL_error(L, "Metal shader texture depth/color type mismatch at slot %d", i);
         if ((scope->pipeline->vertex.samplers[i] && !scope->vertex.samplers[i]) ||
             (scope->pipeline->fragment.samplers[i] && !scope->fragment.samplers[i]))
             luaL_error(L, "missing Metal shader sampler at slot %d", i);
@@ -671,6 +693,14 @@ static MetalHandle *allocateTexture(lua_State *L, Context *context, NSUInteger w
     }
     if (!handle->object) luaL_error(L, "Unable to allocate Metal texture");
     return handle;
+}
+
+static int makeDepthTexture(lua_State *L) {
+    Context *context = lua_touserdata(L, lua_upvalueindex(1));
+    NSUInteger width = dimension(L, 1), height = dimension(L, 2);
+    allocateTexture(L, context, width, height, NULL, MTLPixelFormatDepth32Float,
+                    MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    return 1;
 }
 
 // A single ordered queue can reuse same-sized depth storage even across in-flight frames.
@@ -794,6 +824,10 @@ void checkFramePass(lua_State *L, Context *context) {
 // The destination userdata is on top and remains the result on success.
 static int encodePass(lua_State *L, Context *context, Pipeline *pipeline, CFTypeRef destination,
                       int callback, MTLLoadAction loadAction) {
+    __unsafe_unretained id<MTLTexture> texture = (__bridge id<MTLTexture>)destination;
+    if (pipeline->depthOnly != (texture.pixelFormat == MTLPixelFormatDepth32Float))
+        return luaL_argerror(L, 1, "pipeline color attachment must match the render pass");
+    if (pipeline->depthOnly) checkResourceOwner(L, 1, context);
     BOOL live = context->frameCommand != nil;
     if (live) {
         checkFramePass(L, context);
@@ -806,8 +840,8 @@ static int encodePass(lua_State *L, Context *context, Pipeline *pipeline, CFType
     int encoderIndex = lua_gettop(L);
     luaL_setmetatable(L, ENCODER);
     lua_newtable(L);
-    __unsafe_unretained id<MTLTexture> texture = (__bridge id<MTLTexture>)destination;
-    CFTypeRef depth = pipeline->depthState ? pinDepth(L, context, texture.width, texture.height) : NULL;
+    CFTypeRef depth = pipeline->depthOnly ? destination : NULL;
+    if (!depth && pipeline->depthState) depth = pinDepth(L, context, texture.width, texture.height);
     if (live) {
         // Keep the pipeline, destination and all bound resources charged through GPU completion.
         lua_pushvalue(L, 1);
@@ -824,14 +858,16 @@ static int encodePass(lua_State *L, Context *context, Pipeline *pipeline, CFType
     @autoreleasepool {
         id<MTLCommandQueue> queue = queueFor(context);
         MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-        pass.colorAttachments[0].texture = texture;
-        pass.colorAttachments[0].loadAction = loadAction;
-        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        if (!pipeline->depthOnly) {
+            pass.colorAttachments[0].texture = texture;
+            pass.colorAttachments[0].loadAction = loadAction;
+            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        }
         if (depth) {
             pass.depthAttachment.texture = (__bridge id<MTLTexture>)depth;
             pass.depthAttachment.clearDepth = 1;
             pass.depthAttachment.loadAction = MTLLoadActionClear;
-            pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+            pass.depthAttachment.storeAction = pipeline->depthOnly ? MTLStoreActionStore : MTLStoreActionDontCare;
         }
         id<MTLCommandBuffer> command = live ? context->frameCommand : [queue commandBuffer];
         id<MTLRenderCommandEncoder> encoder = [command renderCommandEncoderWithDescriptor:pass];
@@ -895,6 +931,17 @@ static int renderInto(lua_State *L) {
     if (context->rendering) return luaL_error(L, "nested Metal passes are unavailable");
     lua_pushvalue(L, 2);
     return encodePass(L, context, pipeline, target->object, 3, action ? MTLLoadActionClear : MTLLoadActionLoad);
+}
+
+static int renderDepth(lua_State *L) {
+    Context *context = lua_touserdata(L, lua_upvalueindex(1));
+    Pipeline *pipeline = luaL_checkudata(L, 1, PIPELINE);
+    MetalHandle *target = luaL_checkudata(L, 2, DEPTH);
+    checkResourceOwner(L, 2, context);
+    luaL_checktype(L, 3, LUA_TFUNCTION);
+    if (context->rendering) return luaL_error(L, "nested Metal passes are unavailable");
+    lua_pushvalue(L, 2);
+    return encodePass(L, context, pipeline, target->object, 3, MTLLoadActionClear);
 }
 
 static int present(lua_State *L) {
@@ -1081,7 +1128,8 @@ int luaopen_metal(lua_State *L) {
     const luaL_Reg functions[] = {
         {"compute2D", compute2D}, {"makeComputeTexture", makeComputeTexture},
         {"makeComputePipelineState", makeComputePipeline}, {"compute", compute}, {"makeComputeBuffer", makeComputeBuffer},
-        {"makeBuffer", makeBuffer}, {"makeRenderPipelineState", makePipeline}, {"makeTexture", makeTexture},
+        {"makeBuffer", makeBuffer}, {"makeRenderPipelineState", makeRenderPipeline}, {"makeTexture", makeTexture},
+        {"makeDepthPipelineState", makeDepthPipeline}, {"makeDepthTexture", makeDepthTexture}, {"renderDepth", renderDepth},
         {"makeSamplerState", makeSampler}, {"render", render}, {"renderInto", renderInto}, {"present", present}, {NULL, NULL}
     };
     luaL_setfuncs(L, functions, 1);
