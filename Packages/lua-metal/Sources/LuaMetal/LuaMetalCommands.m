@@ -41,6 +41,7 @@ typedef struct {
     CFMutableArrayRef dependencies;
     uint64_t generation;
     NSUInteger passes;
+    NSUInteger computeThreads;
     BOOL borrowed, failed, submitted;
 } CommandBuffer;
 
@@ -202,10 +203,12 @@ static int encode(lua_State *L) {
     context->frameGeneration = command->generation;
     context->recordingOwnedCommand = command;
     context->framePasses = command->passes;
+    context->frameComputeThreads = command->computeThreads;
     context->frameFailed = NO;
     context->presented = NO;
     int status = lua_pcall(L, 1, 0, 0);
     command->passes = context->framePasses;
+    command->computeThreads = context->frameComputeThreads;
     command->failed = status != LUA_OK || context->frameFailed;
     context->frameCommand = nil;
     context->recordingOwnedCommand = NULL;

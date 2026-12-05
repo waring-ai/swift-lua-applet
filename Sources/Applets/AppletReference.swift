@@ -227,12 +227,17 @@ public nonisolated enum AppletReference {
         The shader can emit zero primitives for a culled patch. Compatible pipelines can share a depth-tested pass.
 
         For a 2D simulation call `metal.compute2D(kernel, width, height, buffers, textures)` with
-        at most 262144 total threads. Buffers and textures use separate zero-based slots 0–7.
+        up to 4,194,304 total threads across all compute dispatches in the frame or Lua-owned command.
+        Buffers and textures use separate zero-based slots 0–7.
         Create outputs with `metal.makeComputeTexture(width, height, "rg16Float", bytes)` for pairs of
         little-endian binary16 concentrations, or use "bgra8Unorm" for color. Both take four bytes per texel.
         Use "rgba16Float" for HDR color, with four little-endian binary16 channels in RGBA order (eight bytes per texel).
         A write texture must cover the grid and be distinct from every other bound texture. Alternate two
-        textures to evolve a field, then sample the result in a render shader. A 2D dispatch uses one pass.
+        textures to evolve a field, then sample the result in a render shader. A direct 2D dispatch uses one pass.
+        For GPU-selected work use metal.computeIndirect2D(kernel, counts, {maxGroupsX,maxGroupsY},
+        {threadsX,threadsY}, buffers[, textures[, byteOffset]]). The GPU clamps two consecutive uint32 group
+        counts at a four-byte-aligned offset (default zero). A zero on either axis skips the consumer. Reserve
+        two passes and the maximum thread count, size outputs for the padded grid, and guard edge pixels.
 
         Use `encoder:setViewport(x, y, width, height)` to place a scene inside a target.
         Viewports support fractional pixels, positive dimensions, and a depth range of 0 to 1.

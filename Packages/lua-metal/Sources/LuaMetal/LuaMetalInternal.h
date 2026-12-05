@@ -51,6 +51,7 @@ typedef struct {
     __unsafe_unretained id<MTLCommandBuffer> frameCommand;
     __unsafe_unretained id<MTLTexture> drawableTexture;
     NSUInteger framePasses;
+    NSUInteger frameComputeThreads;
     BOOL frameFailed, presented;
     uint64_t frameGeneration, nextCommandGeneration;
     void *recordingOwnedCommand;
@@ -68,9 +69,9 @@ BufferStorage *newBufferStorage(lua_State *L, int contextIndex, size_t count);
 void retainBuffer(BufferStorage *storage, id<MTLBuffer> buffer);
 int makeIndirectDraw(lua_State *L);
 int updateIndirectDraw(lua_State *L);
-typedef enum { IndirectDrawCount, IndirectGroupCount } IndirectCountKind;
+typedef enum { IndirectDrawCount, IndirectGroupCount, IndirectGroupCount2D } IndirectCountKind;
 NSString *encodeIndirectCount(Context *context, id<MTLCommandBuffer> command, IndirectCountKind kind,
-                              id<MTLBuffer> counts, uint32_t countIndex, uint32_t maximum, id<MTLBuffer> arguments);
+                              id<MTLBuffer> counts, uint32_t countIndex, MTLSize maximum, id<MTLBuffer> arguments);
 void *newHandleWithValues(lua_State *L, const char *type, size_t size, int values);
 void *newHandle(lua_State *L, const char *type, size_t size);
 id<MTLCommandQueue> queueFor(Context *context);
@@ -112,5 +113,6 @@ int compute(lua_State *L);
 int compute2D(lua_State *L);
 int compute3D(lua_State *L);
 int computeIndirect(lua_State *L);
+int computeIndirect2D(lua_State *L);
 id<MTLHeap> checkMetalHeap(lua_State *L, int index, Context *context);
 #pragma GCC visibility pop

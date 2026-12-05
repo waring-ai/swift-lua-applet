@@ -1212,6 +1212,7 @@ id<MTLCommandBuffer> lm_begin_frame(lua_State *L, id<MTLTexture> target) {
     context->frameGeneration = ++context->nextCommandGeneration;
     context->drawableTexture = target;
     context->framePasses = 0;
+    context->frameComputeThreads = 0;
     context->frameFailed = NO;
     context->presented = NO;
     return command;
@@ -1585,6 +1586,7 @@ int luaopen_metal(lua_State *L) {
         {"makeIndirectDraw", makeIndirectDraw}, {"updateIndirectDraw", updateIndirectDraw},
         {"makeTextureDescriptor", makeTextureDescriptor}, {"makeTextureView", makeTextureView},
         {"generateMipmaps", generateMipmaps}, {"compute3D", compute3D}, {"computeIndirect", computeIndirect},
+        {"computeIndirect2D", computeIndirect2D},
         {"compute2D", compute2D}, {"makeComputeTexture", makeComputeTexture},
         {"makeComputePipelineState", makeComputePipeline}, {"compute", compute}, {"makeComputeBuffer", makeComputeBuffer},
         {"makeBuffer", makeBuffer}, {"makeRenderPipelineState", makeRenderPipeline}, {"makeTexture", makeTexture},

@@ -58,6 +58,14 @@ Lua's license is included in LICENSE-Lua.txt.
 
 From a checkout, run `swift run AppletGallery` to open the macOS gallery. Select a Lua applet or Metal example in the sidebar. **Live** runs the example and **Source** shows its bundled Lua script. Each example has its own files directory under Application Support/AppletGallery.
 
+Select **Metal → Meridian Observatory** to explore a ray-traced clockwork armillary. Drag to orbit, scroll to examine the engraved dial and gears, and press Space to stop the clock for a progressively refined view. Escape releases the canvas. The demo requires a Metal device with ray tracing support. [Gallery source](Packages/lua-metal/Examples/MeridianObservatory.lua)
+
+![Meridian Observatory rendered in Metal, with a brass armillary, enamel globe, and exposed gear train.](Documentation/Images/meridian-observatory.jpg)
+
+**Metal → Caldera Afterglow** follows an erupting volcano at dusk. Watch fire light the ash column from below, follow cooling lava through the basalt field, or trigger a fresh burst of spatter from the crater. Drag to orbit, scroll to zoom, and press Space to freeze the eruption. Escape releases the canvas. The applet ray-marches fire, ash, and steam in Metal compute shaders. [Gallery source](Packages/lua-metal/Examples/CalderaAfterglow.lua)
+
+![Caldera Afterglow rendered in Metal, with a windblown ash column, branching lava channels, and steam rising from the basalt.](Documentation/Images/caldera-afterglow.jpg)
+
 ## Native Metal rendering
 
 Applets can upload BGRA pixels, blend into a reusable render target, sample it in a second pass, and display the result with `ui.canvas{ texture = result }`. For live drawing, `ui.canvas{ on_frame = draw }` supplies elapsed seconds and drawable pixel dimensions. Add `interactive = true` to read mouse and keyboard state through `frame.input`. Click the canvas to take control and press Escape to release it. The [two-pass example](Packages/lua-metal/Examples/TwoPass.lua) animates a filtered sprite and presents it with one GPU submission per frame. The [indexed cubes example](Packages/lua-metal/Examples/IndexedCubes.lua) switches between checkerboard and stripe shaders while two intersecting meshes share one depth attachment. The [instanced cubes example](Packages/lua-metal/Examples/InstancedCubes.lua) draws 100 individually colored cubes with one indexed draw. The [lua-metal package guide](Packages/lua-metal/README.md) includes a complete applet and instructions for loading the same module from stock Lua 5.4.

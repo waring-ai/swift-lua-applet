@@ -30,7 +30,7 @@ static id<MTLComputePipelineState> countPipeline(Context *context, NSError **err
             "kernel void boundCount(device const uint* counts [[buffer(0)]], device uint* args [[buffer(1)]],"
             "constant uint4& limits [[buffer(2)]]) {"
             "uint count = min(counts[limits.x], limits.y);"
-            "if (limits.z) { args[0] = count; args[1] = 1; args[2] = 1; }"
+            "if (limits.w) { args[0] = count; args[1] = limits.w == 2 ? min(counts[limits.x+1], limits.z) : 1; args[2] = 1; }"
             "else { args[1] = count; } }";
         _Static_assert(offsetof(MTLDrawPrimitivesIndirectArguments, instanceCount) == sizeof(uint32_t), "instanceCount offset");
         id<MTLDevice> device = queueFor(context).device;
@@ -44,7 +44,7 @@ static id<MTLComputePipelineState> countPipeline(Context *context, NSError **err
 }
 
 NSString *encodeIndirectCount(Context *context, id<MTLCommandBuffer> command, IndirectCountKind kind,
-                              id<MTLBuffer> counts, uint32_t countIndex, uint32_t maximum, id<MTLBuffer> arguments) {
+                              id<MTLBuffer> counts, uint32_t countIndex, MTLSize maximum, id<MTLBuffer> arguments) {
     _Static_assert(offsetof(MTLDispatchThreadgroupsIndirectArguments, threadgroupsPerGrid) == 0 &&
                    sizeof(MTLDispatchThreadgroupsIndirectArguments) == 3 * sizeof(uint32_t),
                    "indirect dispatch argument layout");
@@ -54,7 +54,7 @@ NSString *encodeIndirectCount(Context *context, id<MTLCommandBuffer> command, In
     // The following draw or dispatch consumes the tracked argument buffer after this encoder ends.
     id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
     if (!encoder) return @"Unable to encode indirect count";
-    uint32_t limits[] = {countIndex, maximum, kind == IndirectGroupCount, 0};
+    uint32_t limits[] = {countIndex, (uint32_t)maximum.width, (uint32_t)maximum.height, (uint32_t)kind};
     [encoder setComputePipelineState:state];
     [encoder setBuffer:counts offset:0 atIndex:0];
     [encoder setBuffer:arguments offset:0 atIndex:1];
@@ -95,7 +95,7 @@ int updateIndirectDraw(lua_State *L) {
     @autoreleasepool {
         id<MTLCommandBuffer> command = live ? context->frameCommand : [queueFor(context) commandBuffer];
         NSString *error = encodeIndirectCount(context, command, IndirectDrawCount, counts, (uint32_t)(offset / 4),
-            (uint32_t)draw->maximumInstances, (__bridge id<MTLBuffer>)arguments->handle.object);
+            MTLSizeMake(draw->maximumInstances, 1, 1), (__bridge id<MTLBuffer>)arguments->handle.object);
         if (error) strlcpy(failure, error.UTF8String, sizeof(failure));
         else if (live) context->frameFailed = NO;
         else {

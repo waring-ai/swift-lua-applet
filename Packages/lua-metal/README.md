@@ -243,6 +243,15 @@ metal.computeIndirect(processGroups, counts, capacity, 64, {[0] = output})
 
 The GPU clamps the count to `maxGroups`. Zero skips the consumer's work. Both declared sizes must be positive, and their product must fit the 262144-thread limit. Allocate buffer bindings for that maximum thread count and writable textures for the maximum one-dimensional grid. A kernel can use `threadgroup_position_in_grid` to identify its group and `thread_index_in_threadgroup` for its lane. The argument preparation and consumer together use two of the sixteen passes in a live frame or Lua-owned command. The producer counts separately.
 
+For a two-dimensional group grid, use `metal.computeIndirect2D(pipeline, countBuffer, {maxGroupsX, maxGroupsY}, {threadsX, threadsY}, buffers[, textures[, byteOffset]])`. The producer writes two consecutive uint32 group counts at the four-byte-aligned offset (default zero). The GPU clamps each axis independently. A zero on either axis skips the consumer. Reserve buffers for the product of all four dimensions and writable textures for the maximum grid width and height, including padding. For an odd-sized image, guard the logical edges in the kernel.
+
+```lua
+local groups = {(width + 7) // 8, (height + 7) // 8}
+metal.computeIndirect2D(trace, counts, groups, {8, 8}, uniforms, textures)
+```
+
+A direct dispatch charges its actual grid size to the command's compute thread budget. Both indirect variants charge the declared maximum, including when a producer selects zero. Each indirect call occupies two passes for preparing the arguments and running the consumer. [Full-image quota and clamping example](Tests/FullImageCompute.lua)
+
 ### Volumes and threadgroup memory
 
 Use `metal.compute3D(pipeline, width, height, depth, buffers[, textures[, options]])` with MSL `uint3 p [[thread_position_in_grid]]`. The 262144-thread limit and reflected buffer size checks apply to the product of all three extents.
@@ -393,7 +402,7 @@ local rates = {[0] = string.pack("<ff", 0.029, 0.057)}
 metal.compute2D(kernel, width, height, rates, {[0] = field, [1] = scratch})
 ```
 
-`metal.compute2D(pipeline, width, height, buffers, textures)` runs one thread per grid point. Use `uint2 p [[thread_position_in_grid]]` in the kernel. Both dimensions must be positive, with at most 262144 threads in total. The existing per-thread buffer length check uses the total grid size. Each direct dispatch uses one pass regardless of dimensions.
+`metal.compute2D(pipeline, width, height, buffers, textures)` runs one thread per grid point. Use `uint2 p [[thread_position_in_grid]]` in the kernel. Both dimensions must be positive, with up to 4,194,304 threads in one grid, subject to the remaining command budget. The existing per-thread buffer length check uses the total grid size. Each direct dispatch uses one pass regardless of dimensions.
 
 The two tables use independent zero-based slots 0–7 for MSL `[[buffer(n)]]` and `[[texture(n)]]`. Supply an empty buffer table for a texture-only kernel. The texture table is optional for buffer-only kernels and is also accepted as the fourth argument to 1D `metal.compute`. Bind every active slot. Match each texture’s shape and access qualifier in MSL. The supported element types are `float` and `half`; cube bindings are read-only. Each output must be writable, cover the dispatch grid, and be distinct from every other texture binding. Inputs may be uploaded, rendered, or compute textures. The kernel chooses valid read coordinates for each input.
 
@@ -489,7 +498,7 @@ The view requests 30 frames per second and skips ticks while its previous frame 
 
 For mouse and keyboard controls, set `interactive = true` on the live canvas and read `frame.input` inside its callback. Click to focus the canvas and press Escape to return control to the host. For example, `input.buttons.down.left` follows a drag at `input.x, input.y` in drawable pixels from the top left. Use `input.keys.down.left` for a held left arrow and `input.keys.pressed.space` for a spacebar tap. The host clears held controls when capture ends. The gallery example also uses Shift and scrolling. [Pointer Playground](Gallery/Metal/PointerPlayground.lua)
 
-Each frame allows 16 passes. A direct compute dispatch, region upload, or presentation uses one pass. An indirect compute dispatch uses two. Lua-created textures have the limits below. The host supplies the final drawable at its actual pixel size. Native hosts can use `lm_begin_frame`, `lm_end_frame` and `lm_release_frame`; their lifetime and threading contract is in the [public header](Sources/LuaMetal/include/LuaMetal.h).
+Each live frame and each Lua-owned command buffer allows 16 passes and a total of 4,194,304 user compute thread invocations. Multiple `command:encode` scopes on one command share both allowances. An offscreen compute call outside a recording scope submits its own command. A direct compute dispatch, region upload, or presentation uses one pass. An indirect compute dispatch uses two. Lua-created textures have the limits below. The host supplies the final drawable at its actual pixel size. Native hosts can use `lm_begin_frame`, `lm_end_frame` and `lm_release_frame`; their lifetime and threading contract is in the [public header](Sources/LuaMetal/include/LuaMetal.h).
 
 ## Encoder methods
 

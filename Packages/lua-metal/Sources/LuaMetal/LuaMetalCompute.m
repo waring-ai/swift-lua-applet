@@ -1,7 +1,7 @@
 #import "LuaMetalResources.h"
 
-enum { MaxDispatchThreads = 262144 };
-enum { IndirectDispatch = 0 };
+enum { MaxDispatchThreads = 262144, ComputeThreadBudget = FramePassLimit * MaxDispatchThreads };
+enum { IndirectDispatch = 0, IndirectDispatch2D = -1 };
 
 typedef enum { SlotUnused, SlotReadBuffer, SlotWriteBuffer, SlotArgumentBuffer, SlotPrimitiveStructure, SlotInstanceStructure, SlotIntersectionTable } KernelSlotType;
 
@@ -334,39 +334,65 @@ static void readThreadgroupMemory(lua_State *L, int options, ComputePipeline *pi
             luaL_error(L, "missing Metal threadgroup memory at slot %d", slot);
 }
 
-static MTLSize indirectThreadgroupSize(lua_State *L, lua_Integer threads,
-                                      __unsafe_unretained id<MTLComputePipelineState> state) {
-    if ((NSUInteger)threads > state.device.maxThreadsPerThreadgroup.width ||
-        (NSUInteger)threads > state.maxTotalThreadsPerThreadgroup)
+// Bound each factor before multiplication, including values supplied by untrusted Lua.
+static MTLSize indirectDimensions(lua_State *L, int index, BOOL twoDimensional, NSUInteger limit) {
+    if (!twoDimensional) {
+        lua_Integer x = luaL_checkinteger(L, index);
+        luaL_argcheck(L, x > 0 && (NSUInteger)x <= limit, index, "invalid indirect grid dimension");
+        return MTLSizeMake(x, 1, 1);
+    }
+    luaL_checktype(L, index, LUA_TTABLE);
+    luaL_argcheck(L, lua_rawlen(L, index) == 2, index, "expected two indirect grid dimensions");
+    lua_rawgeti(L, index, 1);
+    lua_rawgeti(L, index, 2);
+    lua_Integer x = luaL_checkinteger(L, -2), y = luaL_checkinteger(L, -1);
+    lua_pop(L, 2);
+    luaL_argcheck(L, x > 0 && (NSUInteger)x <= limit && y > 0 && (NSUInteger)y <= limit / x,
+                  index, "indirect grid exceeds dispatch thread limit");
+    return MTLSizeMake(x, y, 1);
+}
+
+static void checkIndirectThreadgroup(lua_State *L, MTLSize group, __unsafe_unretained id<MTLComputePipelineState> state) {
+    MTLSize limit = state.device.maxThreadsPerThreadgroup;
+    if (group.width > limit.width || group.height > limit.height ||
+        group.width * group.height > state.maxTotalThreadsPerThreadgroup)
         luaL_argerror(L, 4, "threadgroup dimensions exceed Metal pipeline limits");
     if (@available(macOS 26.0, *)) {
         MTLSize required = state.requiredThreadsPerThreadgroup;
-        if (required.width && (threads != required.width || required.height != 1 || required.depth != 1))
+        if (required.width && (group.width != required.width || group.height != required.height || required.depth != 1))
             luaL_argerror(L, 4, "threadgroup dimensions must match the kernel requirement");
     }
-    return MTLSizeMake(threads, 1, 1);
+}
+
+static void checkComputeBudget(lua_State *L, Context *context, NSUInteger passes, NSUInteger threads) {
+    checkFramePass(L, context);
+    if (passes > FramePassLimit - context->framePasses) luaL_error(L, "Metal frame pass limit reached");
+    if (threads > ComputeThreadBudget - context->frameComputeThreads)
+        luaL_error(L, "Metal command compute thread budget exceeded");
 }
 
 static int dispatch(lua_State *L, int dimensions, Metal4Dispatch *metal4Pass) {
     Context *context = lua_touserdata(L, lua_upvalueindex(1));
     ComputePipeline *pipeline = luaL_checkudata(L, 1, COMPUTE_PIPELINE);
-    BOOL indirect = dimensions == IndirectDispatch;
+    BOOL indirect = dimensions == IndirectDispatch || dimensions == IndirectDispatch2D;
+    BOOL indirect2D = dimensions == IndirectDispatch2D;
+    NSUInteger limit = dimensions == 2 || indirect2D ? ComputeThreadBudget : MaxDispatchThreads;
     NSUInteger passCount = indirect ? 2 : 1;
-    lua_Integer maxGroups = indirect ? luaL_checkinteger(L, 3) : 1;
-    lua_Integer groupWidth = indirect ? luaL_checkinteger(L, 4) : 1;
+    MTLSize maxGroups = {0}, group = {0}, grid;
     if (indirect) {
-        luaL_argcheck(L, maxGroups > 0 && maxGroups <= MaxDispatchThreads, 3, "invalid maximum group count");
-        luaL_argcheck(L, groupWidth > 0 && groupWidth <= MaxDispatchThreads / maxGroups,
-                      4, "grid exceeds dispatch thread limit");
+        maxGroups = indirectDimensions(L, 3, indirect2D, limit);
+        group = indirectDimensions(L, 4, indirect2D, limit / (maxGroups.width * maxGroups.height));
+        grid = MTLSizeMake(maxGroups.width * group.width, maxGroups.height * group.height, 1);
+    } else {
+        lua_Integer width = luaL_checkinteger(L, 2);
+        luaL_argcheck(L, width > 0 && (NSUInteger)width <= limit, 2, "grid exceeds dispatch thread limit");
+        lua_Integer height = dimensions >= 2 ? luaL_checkinteger(L, 3) : 1;
+        luaL_argcheck(L, height > 0 && (NSUInteger)height <= limit / width, 3, "grid exceeds dispatch thread limit");
+        lua_Integer depth = dimensions == 3 ? luaL_checkinteger(L, 4) : 1;
+        luaL_argcheck(L, depth > 0 && (NSUInteger)depth <= limit / width / height, 4, "grid exceeds dispatch thread limit");
+        grid = MTLSizeMake(width, height, depth);
     }
-    lua_Integer width = indirect ? maxGroups * groupWidth : luaL_checkinteger(L, 2);
-    if (!indirect)
-        luaL_argcheck(L, width > 0 && width <= MaxDispatchThreads, 2, "expected 1 through 262144 threads");
-    lua_Integer height = dimensions >= 2 ? luaL_checkinteger(L, 3) : 1;
-    luaL_argcheck(L, height > 0 && height <= MaxDispatchThreads / width, 3, "grid exceeds dispatch thread limit");
-    lua_Integer depth = dimensions == 3 ? luaL_checkinteger(L, 4) : 1;
-    luaL_argcheck(L, depth > 0 && depth <= MaxDispatchThreads / width / height, 4, "grid exceeds dispatch thread limit");
-    MTLSize grid = MTLSizeMake(width, height, depth);
+    NSUInteger threads = grid.width * grid.height * grid.depth;
     int buffers = indirect ? 5 : dimensions + 2;
     int textures = lua_isnoneornil(L, buffers + 1) ? 0 : buffers + 1;
     int options = indirect || lua_isnoneornil(L, buffers + 2) ? 0 : buffers + 2;
@@ -377,14 +403,11 @@ static int dispatch(lua_State *L, int dimensions, Metal4Dispatch *metal4Pass) {
     if (context->rendering) return luaL_error(L, "nested Metal passes are unavailable");
     BOOL live = context->frameCommand != nil;
     if (live && metal4Pass) return luaL_error(L, "Metal 4 submission requires a separate command scope");
-    if (live) {
-        checkFramePass(L, context);
-        if (context->framePasses + passCount > FramePassLimit)
-            return luaL_error(L, "Metal frame pass limit reached");
-    }
+    if (live) checkComputeBudget(L, context, passCount, threads);
 
     __unsafe_unretained id<MTLComputePipelineState> state = (__bridge id<MTLComputePipelineState>)pipeline->handle.object;
-    MTLSize group = indirect ? indirectThreadgroupSize(L, groupWidth, state) : threadgroupSize(L, options, grid, state);
+    if (indirect) checkIndirectThreadgroup(L, group, state);
+    else group = threadgroupSize(L, options, grid, state);
     NSUInteger lengths[SlotCount] = {0};
     NSUInteger maxMemory = state.device.maxThreadgroupMemoryLength;
     NSUInteger staticMemory = state.staticThreadgroupMemoryLength;
@@ -401,11 +424,12 @@ static int dispatch(lua_State *L, int dimensions, Metal4Dispatch *metal4Pass) {
         checkResourceOwner(L, countVersion, context);
         luaL_argcheck(L, countStorage->gpuWritable, 2, "expected a compute count buffer");
         NSUInteger size = [(__bridge id<MTLBuffer>)countStorage->handle.object length];
-        luaL_argcheck(L, offset >= 0 && offset % 4 == 0 && (NSUInteger)offset / 4 < size / 4,
+        NSUInteger countBytes = (indirect2D ? 2 : 1) * sizeof(uint32_t);
+        luaL_argcheck(L, offset >= 0 && offset % 4 == 0 && size >= countBytes && (NSUInteger)offset <= size - countBytes,
                       7, "invalid count offset or alignment");
         countIndex = (uint32_t)(offset / 4);
     }
-    readInputs(L, context, pipeline, buffers, grid.width * grid.height * grid.depth, inputs);
+    readInputs(L, context, pipeline, buffers, threads, inputs);
     readTextures(L, context, pipeline, textures, grid, inputs);
     int waitIndex = 0, updateIndex = 0;
     if (options) {
@@ -462,11 +486,10 @@ static int dispatch(lua_State *L, int dimensions, Metal4Dispatch *metal4Pass) {
         int resources = lua_gettop(L);
         lua_pushvalue(L, 1);
         lua_rawseti(L, resources, 1);
-        checkFramePass(L, context);
-        if (context->framePasses + passCount > FramePassLimit)
-            return luaL_error(L, "Metal frame pass limit reached");
+        checkComputeBudget(L, context, passCount, threads);
         context->frameFailed = YES;
         context->framePasses += passCount;
+        context->frameComputeThreads += threads;
         pinFrameResources(L, context);
         if (indirect) {
             pinStorageInTable(L, resources, countVersion, countStorage);
@@ -492,8 +515,9 @@ static int dispatch(lua_State *L, int dimensions, Metal4Dispatch *metal4Pass) {
     @autoreleasepool {
         id<MTLCommandBuffer> command = live ? context->frameCommand : [queueFor(context) commandBuffer];
         id<MTLBuffer> indirectArguments = indirect ? (__bridge id<MTLBuffer>)indirectStorage->handle.object : nil;
-        NSString *preparationError = indirect ? encodeIndirectCount(context, command, IndirectGroupCount,
-            (__bridge id<MTLBuffer>)countStorage->handle.object, countIndex, (uint32_t)maxGroups,
+        NSString *preparationError = indirect ? encodeIndirectCount(context, command,
+            indirect2D ? IndirectGroupCount2D : IndirectGroupCount,
+            (__bridge id<MTLBuffer>)countStorage->handle.object, countIndex, maxGroups,
             indirectArguments) : nil;
         id<MTLComputeCommandEncoder> encoder = preparationError ? nil : [command computeCommandEncoder];
         if (!encoder) strlcpy(failure, preparationError.UTF8String ?: "Unable to allocate Metal compute encoder",
@@ -547,6 +571,7 @@ int compute(lua_State *L) { return dispatch(L, 1, NULL); }
 int compute2D(lua_State *L) { return dispatch(L, 2, NULL); }
 int compute3D(lua_State *L) { return dispatch(L, 3, NULL); }
 int computeIndirect(lua_State *L) { return dispatch(L, IndirectDispatch, NULL); }
+int computeIndirect2D(lua_State *L) { return dispatch(L, IndirectDispatch2D, NULL); }
 
 static int prepareMetal4Pass(lua_State *L) {
     return dispatch(L, 3, lua_touserdata(L, lua_upvalueindex(2)));
