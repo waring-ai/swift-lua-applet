@@ -330,10 +330,10 @@ nonisolated enum AppletPrelude {
           return tree
         end
 
-        function __applet_frame(id, elapsed, width, height)
+        function __applet_frame(id, elapsed, width, height, input)
           local draw = frames[id]
           if draw == nil then error("live canvas no longer exists", 0) end
-          draw({elapsed = elapsed, width = width, height = height})
+          draw({elapsed = elapsed, width = width, height = height, input = input})
         end
 
         function __applet_run_finished(id)

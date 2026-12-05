@@ -7,10 +7,12 @@ import os
 nonisolated final class LiveCanvasFrame: @unchecked Sendable {
     let target: MTLTexture
     let drawable: MTLDrawable?
+    private let input: LuaValue
     private let cancelled = OSAllocatedUnfairLock(initialState: false)
     private let completion = AsyncStream<String>.makeStream()
 
-    init(target: MTLTexture, drawable: MTLDrawable? = nil) {
+    init(target: MTLTexture, drawable: MTLDrawable? = nil, input: LuaValue = .nil) {
+        self.input = input
         self.target = target
         self.drawable = drawable
     }
@@ -30,7 +32,7 @@ nonisolated final class LiveCanvasFrame: @unchecked Sendable {
             }
             do {
                 try lua.call("__applet_frame", [
-                    .string(id), .number(elapsed), .integer(Int64(target.width)), .integer(Int64(target.height)),
+                    .string(id), .number(elapsed), .integer(Int64(target.width)), .integer(Int64(target.height)), input,
                 ])
             } catch {
                 _ = lm_end_frame(state)

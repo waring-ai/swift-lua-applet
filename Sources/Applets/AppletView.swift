@@ -206,9 +206,25 @@ struct AppletNodeView: View {
             Group {
                 if node.handlers.contains("frame") {
                     if let runtime = session.runtime {
-                        LiveCanvasSurface(session: session, canvasID: node.id, revision: session.frameRevision)
-                            .id(ObjectIdentifier(runtime))
-                            .id(node.id)
+                        LiveCanvasSurface(
+                            session: session,
+                            canvasID: node.id,
+                            revision: session.frameRevision,
+                            interactive: node.flag("interactive")
+                        )
+                        .id(ObjectIdentifier(runtime))
+                        .id(node.id)
+                        .overlay(alignment: .bottomTrailing) {
+                            if node.flag("interactive") {
+                                Text("Click for controls · Esc to release")
+                                    .font(.caption)
+                                    .padding(5)
+                                    .foregroundStyle(.white)
+                                    .background(.black.opacity(0.7), in: .rect(cornerRadius: 4))
+                                    .padding(6)
+                                    .allowsHitTesting(false)
+                            }
+                        }
                     }
                 } else if let image = node.canvasImage {
                     Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fit)

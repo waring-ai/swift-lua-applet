@@ -471,6 +471,8 @@ end
 
 The view requests 30 frames per second and skips ticks while its previous frame is outstanding. Lua runs on its interpreter thread. Within the callback, `render`, `renderDepth` and `renderInto` append intermediate passes to the frame. Finish with one `metal.present(pipeline, encode)` pass. The host submits the whole command buffer asynchronously and presents the drawable. A failed encoding callback discards the frame, including earlier passes. Use `readPixels` outside the frame callback.
 
+For mouse and keyboard controls, set `interactive = true` on the live canvas and read `frame.input` inside its callback. Click to focus the canvas and press Escape to return control to the host. For example, `input.buttons.down.left` follows a drag at `input.x, input.y` in drawable pixels from the top left. Use `input.keys.down.left` for a held left arrow and `input.keys.pressed.space` for a spacebar tap. The host clears held controls when capture ends. The gallery example also uses Shift and scrolling. [Pointer Playground](Gallery/Metal/PointerPlayground.lua)
+
 Each frame allows 16 passes, including one per compute dispatch, region upload, and presentation. Lua-created textures have the limits below. The host supplies the final drawable at its actual pixel size. Native hosts can use `lm_begin_frame`, `lm_end_frame` and `lm_release_frame`; their lifetime and threading contract is in the [public header](Sources/LuaMetal/include/LuaMetal.h).
 
 ## Encoder methods

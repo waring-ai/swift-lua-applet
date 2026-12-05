@@ -65,7 +65,7 @@ public nonisolated enum AppletReference {
         | `spacer` | | `min` |
         | `divider` | | |
         | `text` | the text | `font` (`title`, `headline`, `body`, `caption`), `size`, `weight` (`regular`, `medium`, `semibold`, `bold`), `mono`, `selectable`, `lines` |
-        | `canvas` | | `on_frame`, `texture` or `shader`, `vertices`, `value`, `animated`, `height` (see Native Metal module and Metal canvas) |
+        | `canvas` | | `on_frame`, `interactive`, `texture` or `shader`, `vertices`, `value`, `animated`, `height` (see Native Metal module and Metal canvas) |
         | `image` | SF Symbol name | `size` |
         | `progress` | | `value` 0 to 1; omit for a spinner |
         | `badge` | the text | |
@@ -328,6 +328,21 @@ public nonisolated enum AppletReference {
         command buffer. Lua returns before GPU completion and the applet tree is built separately.
         A frame supports up to 16 passes including compute dispatches, region uploads and presentation. Pixel readback requires a completed
         frame. Frame errors pause the canvas and show their message until the applet renders again.
+
+        Set `interactive = true` on a live canvas to receive `frame.input`. Click the canvas to take
+        control. Escape returns focus to the host immediately. Clicking away, switching windows, or
+        removing the canvas clears held controls. Each canvas has its own input.
+
+        - `input.captured` tells whether the canvas has control.
+        - `input.x` and `input.y` are drawable pixels from the top left. A drag can go outside the canvas.
+        - `input.keys.down.w` tests a held key. Use `pressed` and `released` for transitions since the
+          previous frame. Both can be true for a quick tap. Letter keys use lowercase names. Arrows are
+          `left`, `right`, `up`, `down`. Other names include `space`, `return`, `tab`, `backspace`,
+          `delete`, printable ASCII characters, and `keyN` for other macOS virtual key codes.
+        - `input.buttons` has the same three tables. Button names are `left`, `right`, `middle`,
+          then `button3` and up. An absent entry means false.
+        - `input.scrollX` and `input.scrollY` accumulate native scrolling deltas for this tick.
+          `input.shift`, `input.control`, `input.option` and `input.command` report modifier state.
 
         ## Metal canvas
 
