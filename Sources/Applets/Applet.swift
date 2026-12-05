@@ -7,6 +7,12 @@ nonisolated enum AppletValue: Hashable, Sendable {
     case bool(Bool)
     case number(Double)
     case string(String)
+    case chartPose(azimuth: Double, inclination: Double)
+    case chartRange(lower: Double, upper: Double)
+    case chartBrush(x: ClosedRange<Double>, y: ClosedRange<Double>, points: [AppletValue])
+    case chartPoints([AppletValue])
+    case chartGesture([String: AppletValue])
+    case chartPoint(mark: String, row: Int, x: AppletChartValue, y: AppletChartValue, z: AppletChartValue? = nil)
 
     var string: String? {
         if case .string(let value) = self { return value }
@@ -30,6 +36,13 @@ nonisolated enum AppletValue: Hashable, Sendable {
         case .bool(let value): value ? "true" : "false"
         case .number(let value): AppletValue.format(value)
         case .string(let value): value
+        case .chartPose(let azimuth, let inclination): "\(Self.format(azimuth))°, \(Self.format(inclination))°"
+        case .chartRange(let lower, let upper): "\(Self.format(lower))–\(Self.format(upper))"
+        case .chartBrush(let x, let y, _):
+            "\(Self.format(x.lowerBound))–\(Self.format(x.upperBound)), \(Self.format(y.lowerBound))–\(Self.format(y.upperBound))"
+        case .chartPoints(let points): points.map(\.text).joined(separator: ", ")
+        case .chartGesture(let fields): fields.keys.sorted().compactMap { fields[$0]?.text }.joined(separator: ", ")
+        case .chartPoint(_, _, let x, let y, let z): [x.label, y.label, z?.label].compactMap { $0 }.joined(separator: ", ")
         }
     }
 
@@ -47,7 +60,7 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
         case tabs, sidebar, tab, disclosure, table, column
         case text, image, progress, badge, canvas
         case button, textfield, texteditor, toggle, picker, slider, stepper
-        case chart, bar, line, area, point, rule, sector
+        case chart, bar, line, area, point, rule, sector, rectangle, surface
 
         /// Kinds whose current value lives in the session and can be read with `ui.get`. Tabs
         /// and a sidebar hold the tab that is showing, a disclosure whether it is open, and a
@@ -72,7 +85,7 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
         /// Kinds that only mean something inside a chart.
         var isMark: Bool {
             switch self {
-            case .bar, .line, .area, .point, .rule, .sector: true
+            case .bar, .line, .area, .point, .rule, .sector, .rectangle, .surface: true
             default: false
             }
         }
@@ -105,6 +118,10 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
     var palette: [String] = []
     /// A chart's colour for a series the script named outright.
     var tints: [String: String] = [:]
+    /// Explicit axis ticks and grid lines in the chart's resolved axis types.
+    var chartAxisValues: [String: [AppletChartValue]] = [:]
+    var chartPresentation = AppletChartPresentation()
+    var chartStyle = AppletChartStyleOptions()
     /// A table's rows. Its columns are its children.
     var rows: [AppletTableRow] = []
     /// The events the script handles here: `tap`, `change`, `submit`.
@@ -120,7 +137,9 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
     }
 
     /// The element and everything below it, parents first.
-    var flattened: [AppletNode] { [self] + children.flatMap(\.flattened) }
+    var flattened: [AppletNode] {
+        [self] + children.flatMap(\.flattened) + chartPresentation.embeddedNodes.flatMap(\.flattened)
+    }
 
     /// The tabs of a `tabs` or `sidebar` element that the person can see.
     var tabs: [AppletNode] { children.filter { $0.kind == .tab && !$0.flag("hidden") } }
@@ -174,12 +193,31 @@ nonisolated struct AppletChartPoint: Hashable, Sendable {
     /// What picking this row reports to the script: its value on the chart's category axis
     /// exactly as the script gave it, or a pie slice's name.
     var key: AppletValue = .null
+    /// Original y coordinate when rendered against the secondary axis.
+    var sourceY: AppletChartValue?
+    var z: AppletChartValue?
+    var xStart: AppletChartValue?
+    var xEnd: AppletChartValue?
+    var yStart: AppletChartValue?
+    var yEnd: AppletChartValue?
+    var zStart: AppletChartValue?
+    var zEnd: AppletChartValue?
+    var color: AppletChartValue?
+    var size: Double?
+    var shape: String?
+    var innerRadius: Double?
+    var outerRadius: Double?
+    var tooltip: String?
+    var rowKey: AppletValue?
+    var ruleAxis: String?
+    var accessibilityLabel: String?
+    var accessibilityValue: String?
 }
 
 /// Something a control did that the script may want to hear about.
 nonisolated struct AppletEvent: Hashable, Sendable {
     var elementID: String
-    /// `tap`, `change` or `submit`.
+    /// The handler name registered by the Lua prelude.
     var name: String
     var value: AppletValue = .null
 }

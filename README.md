@@ -58,6 +58,8 @@ Lua's license is included in LICENSE-Lua.txt.
 
 From a checkout, run `swift run AppletGallery` to open the macOS gallery. Select a Lua applet or Metal example in the sidebar. **Live** runs the example and **Source** shows its bundled Lua script. Each example has its own files directory under Application Support/AppletGallery.
 
+[Chart Techniques](Packages/lua-metal/Gallery/Applets/ChartTechniques.lua) demonstrates interval marks, a variable-width histogram, heatmap cells, bubble selection, concentric donuts, function plots, a scrollable date axis, annotated dual-axis data, a brushable parametric orbit and a rotatable height-colored 3D surface. You can hover over a donut segment, pinch the date window to zoom, or brush the 3D station chart to select points. The 3D examples require macOS 26. Click the surface to read its interpolated height. The Functions tab demonstrates a two-bound function band, a signed logarithmic scale, and a series-specific stroke pattern.
+
 Select **Metal → Meridian Observatory** to explore a ray-traced clockwork armillary. Drag to orbit, scroll to examine the engraved dial and gears, and press Space to stop the clock for a progressively refined view. Escape releases the canvas. The demo requires a Metal device with ray tracing support. [Gallery source](Packages/lua-metal/Examples/MeridianObservatory.lua)
 
 ![Meridian Observatory rendered in Metal, with a brass armillary, enamel globe, and exposed gear train.](Documentation/Images/meridian-observatory.jpg)

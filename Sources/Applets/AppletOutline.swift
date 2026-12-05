@@ -58,7 +58,7 @@ nonisolated enum AppletOutline {
             return AppletChart.isPie(node) ? "" : " x=\(node.string("x_type") ?? "category") y=\(node.string("y_type") ?? "category")"
         case .rule:
             return ["x", "y"].compactMap { key in node.props[key].map { " \(key)=" + ($0.string.map(quoted) ?? $0.text) } }.joined()
-        case .bar, .line, .area, .point, .sector:
+        case .bar, .line, .area, .point, .sector, .rectangle, .surface:
             let columns = ["x", "y", "angle", "series"].compactMap { key in node.string(key).map { " \(key)=" + quoted($0) } }.joined()
             let rows = node.points.prefix(maxOutlineRows).map { point in
                 let pair = node.kind == .sector ? "\(point.x.label): \(point.y.label)" : "\(point.x.label), \(point.y.label)"

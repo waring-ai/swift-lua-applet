@@ -388,7 +388,7 @@ public nonisolated enum AppletReference {
 
         ## Charts
 
-        `ui.chart{ ... }` draws data with Swift Charts. Its children are marks, and each mark takes its rows as
+        `ui.chart{ ... }` draws data with Swift Charts. Its children are marks, and row-based marks take their rows as
         `data`: the list `fs.read_csv` returns, or any list of tables. `x`, `y` and `series` name columns of those rows
         (default `"x"` and `"y"`); rows with no value in either are skipped.
 
@@ -413,6 +413,7 @@ public nonisolated enum AppletReference {
         | `area` | a filled area | `data`, `x`, `y`, `series`, `stack`, `curve` |
         | `point` | a dot per row | `data`, `x`, `y`, `series`, `size`, `labels` |
         | `rule` | a straight line at one value | main text labels it; `x` or `y` is the value, `width`, `dash` |
+        | `rectangle` | heatmap cells or bounded rectangles | `data`, `x`, `y`, optional endpoint columns, `color_by` |
         | `sector` | a pie or donut slice per row | `data`, `angle` (column of sizes), `series` (column of names), `inner_radius` (0 to 0.95, above 0 is a donut), `gap`, `labels` |
 
         - Every mark takes `color`, `opacity` and `hidden`. `labels = true` writes each value on its mark; keep it
@@ -421,7 +422,17 @@ public nonisolated enum AppletReference {
           `ui.line{ "Actual", data = a }, ui.line{ "Forecast", data = f, dash = true }`. With `series`, the names come
           from that column instead.
         - A bar chart turns horizontal when `x` is the number and `y` the category.
-        - `ui.sector` must be the only mark in its chart.
+        - Use paired columns `x_start` and `x_end`, or `y_start` and `y_end`, for interval geometry. A
+          horizontal floating bar takes two x bounds and one y category. An uncertainty ribbon takes x plus
+          two y bounds. A rectangle with bounds on both axes fills that exact region. A data-backed rule with
+          bounds draws one whisker per row. Combine a narrow rectangle and whisker for a candlestick or box plot.
+        - `ui.point` takes `size_by` and `shape_by` column names for bubble areas and symbol shapes.
+          Shapes include circle, square, triangle, diamond, pentagon, plus, cross and asterisk.
+          `color_by` maps numeric values to a heatmap or takes row colors. The chart can fix `color_min`
+          and `color_max`, and choose `color_low` and `color_high` for the endpoints of the gradient.
+        - Layer sector marks with disjoint `inner_radius` and `outer_radius` ratios for concentric rings.
+          `inner_radius_by` and `outer_radius_by` name per-row radius columns. Keep sector charts separate
+          from Cartesian marks.
 
         Chart settings:
 
@@ -430,7 +441,7 @@ public nonisolated enum AppletReference {
           `YYYY-MM`, `YYYY-MM-DD`, `YYYY-MM-DD HH:MM:SS` (optionally ending in `Z` or `+hh:mm`) and Unix seconds.
           `x_unit` (`minute`, `hour`, `day`, `week`, `month`, `year`; default `day`) is the width of a bar on a date axis.
         - `x_label`, `y_label`; `x_axis = false` or `y_axis = false` hides an axis.
-        - `y_min` with `y_max` (and `x_min` with `x_max`) fix a numeric axis; `y_zero = false` lets it start away
+        - `y_min` with `y_max` (and `x_min` with `x_max`) fix a numeric or date axis; `y_zero = false` lets it start away
           from zero.
         - `legend`: `top`, `bottom`, `leading`, `trailing` or `hidden`. It appears by itself when there are series.
         - `colors`: a list for the series in the order the data first names them, and/or a colour per name:
@@ -441,10 +452,143 @@ public nonisolated enum AppletReference {
           axis exactly as the data gave it (the x value, the y value for horizontal bars, the slice name for a pie),
           or `nil`. Clicking it again clears it. Every click renders the applet again, after `on_change(value)` if
           the chart has one; `value = ...` sets what is picked.
-        - Pointing at a chart shows the values there, so charts need no handler to be readable.
+        - `x_format` and `y_format` support `integer`, `decimal`, `percent`, `scientific`, `currency:USD`
+          (or another currency code), `date`, `time`, `datetime`, and date format patterns. Use
+          `x_ticks` or `y_ticks` for explicit tick values. Set `x_grid` or `y_grid` to false to hide the
+          grid, or to a list to draw grid lines at those coordinates.
+          Set `x_scale` or `y_scale` to `"log"` for positive logarithmic values,
+          `"sqrt"` for square root or `"power"` with a positive `x_exponent` or `y_exponent`.
+          Square-root and power scales accept nonnegative values. Use `"symlog"` for signed values
+          spanning several orders of magnitude. An optional positive `x_slope` or `y_slope` sets the
+          slope at zero (default 1). The same scale options apply to y2 and z.
+        - A numeric tick interval such as `y_ticks = 5` spaces ticks in source units. On a date axis,
+          `x_ticks = "month", x_tick_count = 3` requests a tick every three calendar months.
+          The units are second, minute, hour, day, week, month, quarter and year. Dense recurrences
+          use a whole multiple of the requested interval to keep ticks readable. Set an axis's
+          `_label_orientation` to automatic, horizontal, vertical or verticalReversed and
+          `_label_collision` to automatic, greedy, truncate or disabled.
+        - Set chart-wide series mappings with `strokes = {Actual = {width = 2, dash = {6, 3}}}`,
+          `symbols = {Actual = "diamond"}`, or `symbol_sizes = {Actual = 60}`. A point chart with
+          `size_by` can set `size_range = {16, 120}` to scale observed values into symbol areas.
+          A line's `dash` can also be a list of lengths. Use `curve = "cardinal"` with optional
+          `tension` or `curve = "catmull_rom"` with optional `alpha` to tune interpolation.
+        - `scroll = "x"`, `"y"` or `"both"` enables native chart scrolling. For a date axis, a window of
+          seven days is `x_window = 7 * 86400`. `x_scroll` sets the starting coordinate and `x_snap`
+          sets a numeric interval or a calendar unit such as `"day"`. The same options work for y.
+          Use `x_scroll_id` or `y_scroll_id` to bind a unique control ID. Read the current position with
+          `ui.get(id)` or move the window from a handler with `ui.set(id, position)`. Dates report Unix seconds.
+        - `selection = "point"` picks in both dimensions. Give the point mark a `key` column to read a
+          stable row ID from `ui.get(chart_id)`. `selection = "range"` selects a numeric or date interval
+          by dragging and returns `{lower = ..., upper = ...}`, with dates expressed as Unix seconds.
+          Use `selection_axis = "y"` for a vertical range. Without a key column, point selection returns
+          named fields `mark`, `row`, `x` and `y`, with a one-based row number. Use the same table shape
+          with `value` to initialize a selection or `ui.set(chart_id, value)` to change it from a handler.
+        - Pointing at a chart shows the values there. Set a mark's `tooltip` to a column name to show
+          the script's own text for a row. Set `tooltip = false` on the chart to hide the hover popover.
 
-        One interface may plot 5,000 rows and a chart may have 24 series: aggregate in the script that writes the data. There is no second
-        y axis; draw two charts instead.
+        - Use a secondary numeric y axis for a series with its own units. Each side can infer its domain. For example, set
+          `y_min = 0, y_max = 100, y2_min = 0, y2_max = 1, y2_label = "Margin", y2_format = "percent"`
+          on the chart and `y_axis = "secondary"` on the margin mark. Secondary marks share the x axis.
+          Set `y2_scale` and `y2_exponent` for their scale, and `y2_ticks` or `y2_grid` for tick and grid placement.
+          Labels, tooltips and selected point identities report their source values. Overlays, drag bounds
+          and gesture coordinates use the primary scale. Secondary bars and areas use explicit vertical
+          intervals, with a baseline at zero or the nearest domain edge when zero is outside the domain.
+        - Place callouts with `annotations = {{x = 3, y = 12, label = "Peak", position = "top"}}`.
+          Positions are top, bottom, leading, trailing or center. Set spacing in points. For a styled label,
+          supply `content = {text = "Peak", symbol = "star.fill", color = "accent", size = 12, weight = "bold"}`.
+          For a full layout, set `content = ui.hstack{...}` in a callout or legend entry. Embedded controls use ordinary
+          IDs and handlers. The optional styled-label background is a color. For plot-coordinate geometry, use `overlays` records with
+          `kind = "crosshair"` (x, y or both), `"point"` (x and y), or `"line"` or `"rectangle"`
+          (x, y, x_end, y_end). Appearance options include color, fill, width, dash, size and opacity.
+        - Tick lists can mix values and records, e.g. `x_ticks = {0, {value = 1, label = "Launch",
+          color = "accent", grid = true, tick = true}, 2}`. A tick accepts the same styled content as a
+          callout. Override the legend with `legend_entries = {{series = "Mean", label = "Daily mean"},
+          {label = "Threshold", color = "orange", symbol = "flag.fill"}}`.
+        - Use `selection = "points"` to toggle individual rows by clicking. Its value is a list of row
+          keys or point identity tables. Use `selection = "brush"` to drag across two numeric or date axes.
+          The result contains `x_lower`, `x_upper`, `y_lower`, `y_upper` and `points` (the selected
+          row keys or identities). Setting the four bounds from Lua recomputes membership.
+        - Use `on_plot_tap = function(p) ... end` or `on_plot_drag = function(p) ... end` for custom
+          2D plot actions. Cartesian events carry the plot's x and y values. A completed drag
+          also supplies start_x and start_y. Use on_plot_drag_changed for live updates during a drag.
+          Intermediate positions are coalesced when the script is busy. Dates use Unix seconds.
+        - `on_plot_hover(p)` receives the latest pointer position and receives nil when the pointer leaves.
+          `on_plot_zoom(p)` receives the pinch anchor and final magnification in `p.scale` (1 is unchanged).
+          Use `on_plot_zoom_changed(p)` for coalesced updates during the pinch. Both callbacks
+          give the anchor at the start of the pinch and cumulative magnification. To zoom smoothly,
+          divide the starting window by p.scale and commit the new window when the pinch ends.
+          On pies and donuts these handlers and tap/drag report `angle` (degrees clockwise from the top),
+          `radius` (1 at the outer plot circle), and `slice` (nil in gaps). Drags include starting values
+          with a `start_` prefix.
+        - On a 2D Cartesian chart, use `plot_queries = {{id = "a", x = "Monday", pixel_y = 40}}`
+          with `on_plot_geometry(g)`. Each query can supply x, y, pixel_x or pixel_y independently.
+          `g.results.a.pixel_x` gives the category center. Its `x_start` and `x_end` give the
+          plot positions of its edges when available. `g.results.a.y` gives the data value at 40
+          points below the top of the full plot. The opposite axes work the same way. Dates return
+          Unix seconds. Unresolved fields are nil. Coordinates use the primary axes and logical
+          points. The callback reports changes after layout. It includes the full plot's width,
+          height and origin_x/origin_y in the chart overlay, and the visible viewport's visible_x,
+          visible_y, visible_width and visible_height in full-plot coordinates.
+        - Use `accessibility_label` and `accessibility_value` on a mark for spoken text, or
+          `accessibility_label_by` and `accessibility_value_by` to read different text for each row.
+
+        Chart data shares the applet's Lua memory, execution and value-transfer budgets. Use vectorized
+        drawing for large collections. The number of rows that fit depends on the fields each row carries.
+
+        ### Histograms, functions and 3D
+
+        `ui.number_bins(values, {count = 10})` returns rows with `lower`, `upper` and `count`. To supply
+        boundaries, use `{thresholds = {0, 5, 10, 25}}`. Observations outside that range are excluded.
+        Each interior boundary belongs to the bin on its right, and the final bin includes the last boundary.
+        `ui.date_bins(values, {unit = "month"})` accepts date strings or Unix seconds and returns bounds in
+        Unix seconds. Calendar units are minute, hour, day, week, month or year. Both helpers include empty
+        bins between boundaries within the runtime value-transfer budget. For unequal histogram widths, divide each count
+        by its bin width and draw a rectangle from zero to that density.
+
+        `ui.line{fn = math.sin, x_min = -3, x_max = 3, samples = 128}` plots a function. `ui.area`
+        accepts the same settings. Samples run during the Lua render. Line and area functions require at least two samples,
+        defaulting to 128, within the applet budgets. Set `vectorized = true`
+        on a chart or mark to request collection-based drawing for bar, line, area, point, rule, rectangle and
+        sector data. Marks that need individual annotations or symbols use the per-row renderer.
+
+        An area function can return both bounds at each sample, for example
+        `ui.area{x_min=0, x_max=10, fn=function(x) return x - 1, x + 1 end}`.
+        For a parametric line, set `t_min` and `t_max` and return both coordinates:
+        `ui.line{t_min = 0, t_max = 2 * math.pi, fn = function(t) return math.cos(t), math.sin(t) end}`.
+        Sample order follows t through turns, loops and repeated x values.
+
+        On macOS 26 and later, `ui.chart{dimension = 3, ...}` displays 3D content. Give a point mark numeric
+        x, y and z columns. Use `ui.surface{fn = function(x, z) return math.sin(x) * math.cos(z) end,
+        x_min = -3, x_max = 3, z_min = -3, z_max = 3, samples = 24}` for a height field. Surface samples
+        specify the resolution on each axis (at least 2, default 32; 24 means 576 evaluations). A surface
+        also accepts `data` with one height for every pair of x and z coordinates in a rectangular grid.
+        A 3D rule spans one axis, such as `ui.rule{x_start = 0, x_end = 10, y = 2, z = 1}`. A 3D rectangle
+        spans two axes and has a constant coordinate on the third. The chart options `z_min`, `z_max`
+        and `z_label` configure the depth axis. Native 3D charts require Metal. Interactive selection and anchored callouts use a
+        projected SwiftUI view, whose lighting can differ from native 3D. See the Chart Techniques gallery applet.
+
+        On a 3D chart, clicking with point selection can also inspect a surface, rule or plane.
+        Surface hits return the mark ID, row 1 and the interpolated x, y and z on the rendered
+        surface. Rules and planes return the selected row key or identity. Brush selection
+        operates on point rows.
+
+        A 3D point chart accepts `selection = "point"`, `"points"`, or `"brush"`. Brush selection
+        returns the keys of points inside the dragged screen rectangle in the current camera view.
+        With brushing and camera rotation enabled, drag to select and Option-drag to rotate.
+        Unkeyed points return mark, row, x, y and z. Supply `x_ticks`, `y_ticks` and `z_ticks`, as well
+        as per-axis grid and format options, to customize the three axes. Depth supports `z_scale` and `z_exponent`.
+        To anchor an annotation, supply
+        all three coordinates, for example `annotations = {{x=1, y=4, z=2, label="Peak"}}`.
+
+        Enable drag rotation with `camera_interactive = true`. Set `camera_pose` to default, front, back,
+        top, bottom, left or right, or supply `camera_azimuth` and `camera_inclination` in degrees.
+        `camera_projection` accepts automatic, orthographic or perspective. Give the chart a unique
+        `camera_pose_id` to read or set `{azimuth = ..., inclination = ...}` through ui.get and ui.set.
+        Binding a pose enables rotation by default. Set camera_interactive to false for script-only control.
+        3D points support sphere, cube, cone and cylinder symbols, a per-row shape_by column, and
+        symbol_rotation_x/y/z in degrees. Surfaces accept `surface_style = "solid"`, `"height"` or
+        `"normal"`, plus roughness and metalness from zero to one. For a height gradient, set both
+        surface_low_color and surface_high_color, optionally with surface_y_min and surface_y_max.
 
         ## Handlers
 

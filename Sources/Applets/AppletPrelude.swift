@@ -5,7 +5,9 @@ import Foundation
 /// and the entry points the runtime calls. It lives in Lua so that handler functions never have
 /// to cross into Swift: the tree handed back holds only plain values.
 nonisolated enum AppletPrelude {
-    static let source = #"""
+    static let source = AppletChartFunctionPrelude.source + "\n"
+        + AppletChartStylePrelude.source + "\n"
+        + AppletChartPresentationPrelude.source + "\n" + #"""
         local host = __host
         __host = nil
 
@@ -18,9 +20,9 @@ nonisolated enum AppletPrelude {
           "tabs", "sidebar", "tab", "disclosure", "table", "column",
           "text", "image", "progress", "badge", "canvas",
           "button", "textfield", "texteditor", "toggle", "picker", "slider", "stepper",
-          "chart", "bar", "line", "area", "point", "rule", "sector",
+          "chart", "bar", "line", "area", "point", "rule", "sector", "rectangle", "surface",
         }
-        local marks = { bar = true, line = true, area = true, point = true, rule = true, sector = true }
+        local marks = { bar = true, line = true, area = true, point = true, rule = true, sector = true, rectangle = true, surface = true }
         -- Elements that hold one kind of child only, and the children that belong nowhere else.
         local holds = { tabs = "tab", sidebar = "tab", table = "column" }
         local homes = { tab = "ui.tabs{ ... } or ui.sidebar{ ... }", column = "ui.table{ ... }" }
@@ -34,6 +36,11 @@ nonisolated enum AppletPrelude {
             return spec
           end
         end
+
+        ui.rect = ui.rectangle
+
+        ui.number_bins = host.number_bins
+        ui.date_bins = host.date_bins
 
         function ui.get(id)
           return host.get(tostring(id))
@@ -146,41 +153,76 @@ nonisolated enum AppletPrelude {
           error(what .. " on '" .. id .. "' must hold text or numbers, not a " .. kind, 0)
         end
 
-        -- Copies the two or three columns a mark plots out of its rows, so the rows themselves
-        -- never leave Lua. Rows with no value in either column are left out.
-        local function plot(node, data, state)
+        -- Extracts only the columns the mark uses. Missing required coordinates leave a gap
+        -- in the data, while optional row attributes can fall back to the mark's settings.
+        local function plot(node, data, parentDimension)
           local id, props, sector = node.id, node.props, node.kind == "sector"
           if type(data) ~= "table" then
             error("ui." .. node.kind .. " '" .. id .. "' needs data = a list of rows, such as the rows fs.read_csv returns", 0)
           end
-          local xkey = sector and (props.series or "series") or (props.x or "x")
-          local ykey = sector and (props.angle or "angle") or (props.y or "y")
-          local skey = not sector and props.series or nil
-          if type(xkey) ~= "string" or type(ykey) ~= "string" or (skey ~= nil and type(skey) ~= "string") then
-            error("x, y, angle and series on '" .. id .. "' must each name a column of its data", 0)
+          local columns = {
+            x = sector and (props.series or "series") or (props.x or "x"),
+            y = sector and (props.angle or "angle") or (props.y or "y"),
+            z = parentDimension == 3 and (props.z or "z") or props.z,
+            series = not sector and props.series or nil,
+            x_start = props.x_start, x_end = props.x_end,
+            y_start = props.y_start, y_end = props.y_end,
+            z_start = props.z_start, z_end = props.z_end,
+            color = props.color_by, size = props.size_by,
+            shape = props.shape_by, inner_radius = props.inner_radius_by, outer_radius = props.outer_radius_by,
+            tooltip = props.tooltip, key = props.key,
+            accessibility_label = props.accessibility_label_by,
+            accessibility_value = props.accessibility_value_by,
+          }
+          for channel, column in pairs(columns) do
+            if type(column) ~= "string" then
+              error(channel .. " on '" .. id .. "' must name a column of its data", 0)
+            end
           end
-          local xs, ys, names, count = {}, {}, skey and {} or nil, 0
+          for _, axis in ipairs({"x", "y", "z"}) do
+            if (columns[axis .. "_start"] == nil) ~= (columns[axis .. "_end"] == nil) then
+              error("ui." .. node.kind .. " '" .. id .. "' needs both " .. axis .. "_start and " .. axis .. "_end", 0)
+            end
+          end
+          local rows = {}
           for index = 1, #data do
             local row = rawget(data, index)
             if type(row) ~= "table" then
               error("row " .. index .. " of the data on '" .. id .. "' must be a table keyed by column name", 0)
             end
-            local x, y = rawget(row, xkey), rawget(row, ykey)
-            if x ~= nil and y ~= nil then
-              count = count + 1
-              xs[count] = plain(x, "column '" .. xkey .. "'", id)
-              ys[count] = plain(y, "column '" .. ykey .. "'", id)
-              if names then
-                local name = rawget(row, skey)
-                names[count] = name == nil and "(none)" or tostring(name)
+            local values = {}
+            for channel, column in pairs(columns) do
+              local value = rawget(row, column)
+              if value ~= nil then
+                if channel == "key" and type(value) == "boolean" then
+                  values[channel] = value
+                elseif channel == "series" then
+                  values[channel] = tostring(value)
+                else
+                  values[channel] = plain(value, "column '" .. column .. "'", id)
+                end
               end
             end
+            if columns.series and values.series == nil then values.series = "(none)" end
+            local hasBounds = true
+            for _, axis in ipairs({"x", "y", "z"}) do
+              local start, finish = axis .. "_start", axis .. "_end"
+              if columns[start] then
+                hasBounds = hasBounds and values[start] ~= nil and values[finish] ~= nil
+                values[axis] = values[axis] or values[start]
+              end
+            end
+            if node.kind == "rule" and parentDimension ~= 3 and not columns.x_start and not columns.y_start then
+              if (props.x and not props.y) or (values.x and not values.y) then
+                values.rule_axis, values.y = "x", 0
+              elseif (props.y and not props.x) or (values.y and not values.x) then
+                values.rule_axis, values.x = "y", 0
+              end
+            end
+            if hasBounds and values.x and values.y then rows[#rows + 1] = values end
           end
-          state.points = state.points + count
-          if state.points > 5000 then
-            error("the interface plots more than 5000 rows; aggregate the data before plotting it", 0)
-          end
-          node.xs, node.ys, node.names = xs, ys, names
+          if node.kind == "rule" then node.props.rule_data = true end
+          node.points = rows
         end
 
         -- Copies the cells a table shows out of its rows, column by column. A missing value is
@@ -225,7 +267,36 @@ nonisolated enum AppletPrelude {
           node.keys = keys
         end
 
-        local function normalize(spec, path, state, parent)
+        local function chartSelectionFields(value, id)
+          local fields = {}
+          for _, name in ipairs({"lower", "upper", "mark", "row", "x", "y", "z", "x_lower", "x_upper", "y_lower", "y_upper"}) do
+            local part = rawget(value, name)
+            if part ~= nil and type(part) ~= "number" and type(part) ~= "string" then
+              error("chart selection '" .. name .. "' on '" .. id .. "' must be a number or text", 0)
+            end
+            fields[name] = part
+          end
+          return fields
+        end
+
+        local function chartSelection(value, mode, dimension, id)
+          local usesKeyList = mode == "points" or (mode == "brush" and dimension == 3)
+          if not usesKeyList then return chartSelectionFields(value, id) end
+          local list = {}
+          for index = 1, #value do
+            local key = rawget(value, index)
+            local kind = type(key)
+            if kind == "table" then
+              key = chartSelectionFields(key, id)
+            elseif kind ~= "number" and kind ~= "string" and kind ~= "boolean" then
+              error("chart points selection must contain keys or point identity tables", 0)
+            end
+            list[index] = key
+          end
+          return list
+        end
+
+        local function normalize(spec, path, state, parent, parentDimension)
           if type(spec) ~= "table" or rawget(spec, "_kind") == nil then
             error("render() must return elements made with ui.*, but found a " .. type(spec) .. " value", 0)
           end
@@ -235,13 +306,13 @@ nonisolated enum AppletPrelude {
           if marks[kind] and parent ~= "chart" then
             error("ui." .. kind .. " draws inside a chart: put it directly in ui.chart{ ... }", 0)
           elseif parent == "chart" and not marks[kind] then
-            error("ui.chart holds only marks (ui.bar, ui.line, ui.area, ui.point, ui.rule, ui.sector), not ui." .. kind, 0)
+            error("ui.chart holds only marks (ui.bar, ui.line, ui.area, ui.point, ui.rule, ui.sector, ui.rectangle, ui.surface), not ui." .. kind, 0)
           elseif homes[kind] and holds[parent] ~= kind then
             error("ui." .. kind .. " belongs directly in " .. homes[kind], 0)
           elseif holds[parent] and holds[parent] ~= kind then
             error("ui." .. parent .. " holds only ui." .. holds[parent] .. "{ ... } elements, not ui." .. kind, 0)
           end
-          local data
+          local data, fn
           local id = rawget(spec, "id")
           if id == nil then
             id = "_" .. path
@@ -261,6 +332,15 @@ nonisolated enum AppletPrelude {
               if key > last then last = key end
             elseif type(key) == "string" and key ~= "_kind" and key ~= "id" then
               local event = events[key]
+              if kind == "chart" then
+                if key == "on_plot_hover" then event = "plot_hover" end
+                if key == "on_plot_geometry" then event = "plot_geometry" end
+                if key == "on_plot_zoom_changed" then event = "plot_zoom_changed" end
+                if key == "on_plot_zoom" then event = "plot_zoom" end
+                if key == "on_plot_tap" then event = "plot_tap" end
+                if key == "on_plot_drag" then event = "plot_drag" end
+                if key == "on_plot_drag_changed" then event = "plot_drag_changed" end
+              end
               if event ~= nil then
                 if type(value) ~= "function" then error(key .. " on '" .. id .. "' must be a function", 0) end
                 local entry = state.handlers[id] or {}
@@ -277,7 +357,15 @@ nonisolated enum AppletPrelude {
               elseif key == "options" then
                 if type(value) ~= "table" then error("options on '" .. id .. "' must be a list", 0) end
                 node.options = value
-              elseif key == "data" and ((marks[kind] and kind ~= "rule") or kind == "table") then
+              elseif key == "function_plot" and marks[kind] then
+                error("function_plot on '" .. id .. "' is reserved; pass fn to create a function plot", 0)
+              elseif key == "fn" and marks[kind] then
+                fn = value
+              elseif (key == "dash" and marks[kind] and type(value) == "table")
+                  or (kind == "chart" and (key == "strokes" or key == "symbols" or key == "symbol_sizes" or key == "size_range")) then
+                node.chart_style = node.chart_style or {}
+                node.chart_style[key] = chartStyleOption(node, key, value)
+              elseif key == "data" and (marks[kind] or kind == "table") then
                 data = value
               elseif key == "columns" and kind == "grid" and type(value) == "table" then
                 local widths = {}
@@ -290,6 +378,24 @@ nonisolated enum AppletPrelude {
                 for name, color in next, value do
                   if type(name) == "string" then node.tints[name] = tostring(color) end
                 end
+              elseif kind == "chart" and key == "value" and type(value) == "table" then
+                node.selection_value = chartSelection(value, rawget(spec, "selection"), rawget(spec, "dimension"), id)
+              elseif kind == "chart" and chartPresentationFieldsFor(key)
+                  and (type(value) == "table" or (key ~= "x_ticks" and key ~= "y_ticks" and key ~= "y2_ticks" and key ~= "z_ticks")) then
+                node[key] = chartPresentationList(key, value, id, function(content, entryIndex)
+                  return normalize(content, path .. "." .. key .. "." .. entryIndex, state)
+                end)
+              elseif kind == "chart" and (key == "x_grid" or key == "y_grid" or key == "y2_grid" or key == "z_grid") and type(value) == "table" then
+                if #value > 200 then error(key .. " on '" .. id .. "' can hold at most 200 values", 0) end
+                local list = {}
+                for position = 1, #value do
+                  local tick = rawget(value, position)
+                  if type(tick) ~= "number" and type(tick) ~= "string" then
+                    error(key .. " on '" .. id .. "' must contain only text or numbers", 0)
+                  end
+                  list[position] = tick
+                end
+                node[key] = list
               elseif type(value) == "string" or type(value) == "number" or type(value) == "boolean" then
                 node.props[key] = value
                 element[key] = value
@@ -298,6 +404,7 @@ nonisolated enum AppletPrelude {
               end
             end
           end
+          if fn ~= nil then data = sampleChartFunction(node, data, fn) end
           local index = 0
           for position = 1, last do
             local child = rawget(spec, position)
@@ -307,14 +414,14 @@ nonisolated enum AppletPrelude {
               elseif kind == "column" then
                 error("ui.column '" .. id .. "' shows one field of its table's rows and takes no children", 0)
               end
-              node.children[#node.children + 1] = normalize(child, path .. "." .. index, state, kind)
+              node.children[#node.children + 1] = normalize(child, path .. "." .. index, state, kind, node.props.dimension)
               index = index + 1
             elseif child ~= nil and child ~= false and node.props.label == nil then
               node.props.label = tostring(child)
               element.label = node.props.label
             end
           end
-          if marks[kind] and kind ~= "rule" then plot(node, data, state) end
+          if marks[kind] and (kind ~= "rule" or data ~= nil) then plot(node, data, parentDimension) end
           if kind == "table" then tabulate(node, data, state) end
           return node
         end
@@ -322,7 +429,7 @@ nonisolated enum AppletPrelude {
         function __applet_render()
           local render = rawget(_G, "render")
           if type(render) ~= "function" then error("the script must define a global function render()", 0) end
-          local state = { count = 0, points = 0, cells = 0, elements = {}, handlers = {}, textures = {}, frames = {} }
+          local state = { count = 0, cells = 0, elements = {}, handlers = {}, textures = {}, frames = {} }
           local tree = normalize(render(), "0", state)
           frames = state.frames
           __applet_textures = state.textures

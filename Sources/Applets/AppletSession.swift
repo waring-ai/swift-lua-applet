@@ -41,6 +41,14 @@ public final class AppletSession {
     @ObservationIgnored private var refreshQueued = false
     @ObservationIgnored private var pendingChanges: [String: Task<Void, Never>] = [:]
 
+    private struct PlotEventKey: Hashable {
+        let chart: String
+        let handler: String
+    }
+
+    @ObservationIgnored private var plotUpdates: [PlotEventKey: AppletEvent] = [:]
+    @ObservationIgnored private var pendingPlotUpdates: [PlotEventKey: Task<Void, Never>] = [:]
+
     // MARK: - Init
 
     /// `files` is the one folder the script's `fs` functions reach. `capabilities` says what the script may run, and
@@ -108,6 +116,7 @@ public final class AppletSession {
 
     /// Reads the script file again and starts over with a fresh interpreter, keeping what the controls hold.
     public func reload() async {
+        for key in Array(pendingPlotUpdates.keys) { cancelPlotUpdates(key) }
         started = true
         await enqueue { [self] in
             runtime?.shutdown()
@@ -150,6 +159,7 @@ public final class AppletSession {
     public func stop() {
         pendingChanges.values.forEach { $0.cancel() }
         pendingChanges = [:]
+        for key in Array(pendingPlotUpdates.keys) { cancelPlotUpdates(key) }
         runtime?.shutdown()
         runtime = nil
         for id in runs.keys where runs[id]?.state == .queued {
@@ -224,7 +234,10 @@ public final class AppletSession {
                 values[id] = value
             }
             // A control that left the interface takes its value with it.
-            let live = Set(tree.flattened.filter(\.kind.holdsValue).map(\.id))
+            let nodes = tree.flattened
+            let positions = nodes.flatMap(AppletChartAxisOptions.axes).compactMap(\.scrollID)
+            let cameraIDs = nodes.compactMap(AppletChartCamera.bindingID)
+            let live = Set(nodes.filter(\.kind.holdsValue).map(\.id)).union(positions).union(cameraIDs)
             values = values.filter { live.contains($0.key) }
         }
         problem = step.problem
@@ -318,6 +331,21 @@ public final class AppletSession {
         values[node.id] ?? AppletRuntime.initialValue(for: node) ?? .null
     }
 
+    /// Scrolling is sampled by scripts when they next run and does not dispatch a change.
+    func setChartScrollPosition(_ position: AppletValue, id: String) {
+        guard let previous = values[id], previous != position,
+              position.string != nil || position.number?.isFinite == true else { return }
+        values[id] = position
+    }
+
+    /// Camera movement is read by Lua when it next runs and never dispatches a change.
+    func setChartCameraPose(_ pose: AppletValue, id: String) {
+        guard case .chartPose(let azimuth, let inclination) = pose,
+              azimuth.isFinite, inclination.isFinite,
+              values[id] != nil, values[id] != pose else { return }
+        values[id] = pose
+    }
+
     /// A control changed. Its value is stored at once; the script's `on_change` hears about text and sliders a
     /// moment later, so it runs once per pause rather than once per keystroke.
     func setValue(_ value: AppletValue, for node: AppletNode) {
@@ -334,6 +362,34 @@ public final class AppletSession {
             pendingChanges[node.id] = nil
             await send(AppletEvent(elementID: node.id, name: "change", value: values[node.id] ?? .null))
         }
+    }
+
+    /// Keep only the latest sample for each continuous handler while Lua processes the previous one.
+    func updatePlotGesture(_ event: AppletEvent) {
+        let id = PlotEventKey(chart: event.elementID, handler: event.name)
+        plotUpdates[id] = event
+        guard pendingPlotUpdates[id] == nil else { return }
+        pendingPlotUpdates[id] = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(33))
+                guard !Task.isCancelled, let self else { return }
+                guard let latest = plotUpdates.removeValue(forKey: id) else {
+                    pendingPlotUpdates[id] = nil
+                    return
+                }
+                await send(latest)
+            }
+        }
+    }
+
+    /// Discard the pending sample when the completed drag carries its final position.
+    func finishPlotUpdates(id: String, handler: String) {
+        cancelPlotUpdates(PlotEventKey(chart: id, handler: handler))
+    }
+
+    private func cancelPlotUpdates(_ id: PlotEventKey) {
+        pendingPlotUpdates.removeValue(forKey: id)?.cancel()
+        plotUpdates[id] = nil
     }
 
     func tap(_ node: AppletNode) {

@@ -7,25 +7,51 @@ struct AppletChartView: View {
     let node: AppletNode
     let session: AppletSession
 
+    @Environment(\.appletTheme) private var theme
+
     var body: some View {
         Group {
-            switch (AppletChart.Axis(node.string("x_type")), AppletChart.Axis(node.string("y_type"))) {
-            case (.category, .category): plot(\.label, \.label)
-            case (.category, .number): plot(\.label, \.number)
-            case (.category, .date): plot(\.label, \.date)
-            case (.number, .category): plot(\.number, \.label)
-            case (.number, .number): plot(\.number, \.number)
-            case (.number, .date): plot(\.number, \.date)
-            case (.date, .category): plot(\.date, \.label)
-            case (.date, .number): plot(\.date, \.number)
-            case (.date, .date): plot(\.date, \.date)
+            if node.number("dimension") == 3 {
+                if #available(macOS 26, *) {
+                    chart3D.when(node.chartPresentation.legendEntries != nil) { plot in
+                        let data = AppletChart3DData(node: node)
+                        let colors = data.seriesColors(theme: theme, palette: data.palette(theme: theme))
+                        plot.modifier(AppletChartLegend(node: node, seriesColors: colors, session: session))
+                    }
+                } else {
+                    ContentUnavailableView("3D charts require macOS 26", systemImage: "chart.xyaxis.line")
+                }
+            } else {
+                switch (AppletChart.Axis(node.string("x_type")), AppletChart.Axis(node.string("y_type"))) {
+                case (.category, .category): plot(\.label, \.label)
+                case (.category, .number): plot(\.label, \.number)
+                case (.category, .date): plot(\.label, \.date)
+                case (.number, .category): plot(\.number, \.label)
+                case (.number, .number): plot(\.number, \.number)
+                case (.number, .date): plot(\.number, \.date)
+                case (.date, .category): plot(\.date, \.label)
+                case (.date, .number): plot(\.date, \.number)
+                case (.date, .date): plot(\.date, \.date)
+                }
             }
         }
         .frame(height: node.number("height") == nil ? 220 : nil)
     }
 
+    @available(macOS 26, *)
+    @ViewBuilder
+    private var chart3D: some View {
+        if AppletChartSelection(node).isEnabled || !node.chartPresentation.annotations.isEmpty {
+            AppletChart3DProjectedView(node: node, session: session)
+        } else if AppletChart3DView.hasMetalDevice {
+            AppletChart3DView(node: node, session: session)
+        } else {
+            ContentUnavailableView("3D charts require a Metal device", systemImage: "chart.xyaxis.line")
+        }
+    }
+
     private var picked: AppletValue? {
-        guard node.flag("selectable"), let value = session.values[node.id], value != .null else { return nil }
+        guard AppletChartSelection(node).isEnabled, let value = session.values[node.id], value != .null else { return nil }
         return value
     }
 
@@ -34,8 +60,8 @@ struct AppletChartView: View {
         _ y: KeyPath<AppletChartValue, Y>
     ) -> AppletChartPlot<X, Y> {
         let picked = picked
-        return AppletChartPlot(node: node, picked: picked, x: x, y: y) { key in
-            guard node.flag("selectable") else { return }
+        return AppletChartPlot(node: node, session: session, picked: picked, x: x, y: y) { key in
+            guard AppletChartSelection(node).isEnabled else { return }
             // Picking the same thing again lets go of it.
             session.setValue(picked == key ? .null : key, for: node)
         }
@@ -44,107 +70,280 @@ struct AppletChartView: View {
 
 /// The chart itself, for one pair of axis types. Swift Charts needs those at compile time,
 /// while a script only settles them when it renders.
-private struct AppletChartPlot<X: Plottable, Y: Plottable>: View {
+struct AppletChartPlot<X: Plottable, Y: Plottable>: View {
     let node: AppletNode
+    let session: AppletSession
     let picked: AppletValue?
     let x: KeyPath<AppletChartValue, X>
     let y: KeyPath<AppletChartValue, Y>
     let pick: (AppletValue) -> Void
-    @Environment(\.appletTheme) private var theme
-    @State private var hovered: AppletValue?
+    @Environment(\.appletTheme) var theme
+    @State var hovered: AppletValue?
+    @State var pinchAnchor: [String: AppletValue]?
+    @State var lastHoverEvent: AppletValue?
+    @GestureState var isMagnifying = false
+    @GestureState var previewRange: AppletValue?
 
     var body: some View {
         let colors = seriesColors
+        let colorsBySeries = Dictionary(uniqueKeysWithValues: colors.map { ($0.name, $0.color) })
+        let colorDomain = numericColorDomain
+        let sizeDomain = numericSizeDomain
         Chart {
             ForEach(AppletChart.plots(in: node)) { mark in
-                ForEach(Array(mark.points.enumerated()), id: \.offset) { _, point in
-                    styled(shape(mark, point), mark, point)
+                let angles = mark.kind == .sector ? AppletChart.sectorAngles(in: mark) : []
+                if usesVectorPlot(mark) {
+                    vectorPlot(
+                        mark,
+                        angles: angles,
+                        colorDomain: colorDomain,
+                        colorsBySeries: colorsBySeries,
+                        sizeDomain: sizeDomain
+                    ).content
+                } else {
+                    ForEach(Array(mark.points.enumerated()), id: \.offset) { index, point in
+                        let angle = angles.indices.contains(index) ? angles[index] : nil
+                        styled(
+                            shape(mark, point, angle: angle, sizeDomain: sizeDomain), mark, point,
+                            at: index, colorDomain: colorDomain
+                        )
+                    }
                 }
             }
             ForEach(node.children.filter { $0.kind == .rule && !$0.flag("hidden") }) { rule in
-                self.rule(rule)
+                if usesVectorPlot(rule) {
+                    vectorPlot(rule, colorDomain: colorDomain, colorsBySeries: colorsBySeries).content
+                } else {
+                    self.rules(rule)
+                }
             }
-            if !isPie, let focus, let anchor = AppletChart.rows(at: focus, in: node).first?.point {
-                pointer(at: anchor, key: focus)
-            }
-        }
-        .when(!colors.isEmpty) { $0.chartForegroundStyleScale(domain: colors.map(\.name), range: colors.map(\.color)) }
-        .chartXAxis(node.props["x_axis"] == .bool(false) ? .hidden : .automatic)
-        .chartYAxis(node.props["y_axis"] == .bool(false) ? .hidden : .automatic)
-        .when(node.string("x_label") != nil) { $0.chartXAxisLabel(node.string("x_label") ?? "") }
-        .when(node.string("y_label") != nil) { $0.chartYAxisLabel(node.string("y_label") ?? "") }
-        .when(domain("x") != nil) { $0.chartXScale(domain: domain("x") ?? 0...1) }
-        .when(domain("y") != nil) { $0.chartYScale(domain: domain("y") ?? 0...1) }
-        .when(domain("y") == nil && yAxis == .number && node.props["y_zero"] == .bool(false)) {
-            $0.chartYScale(domain: .automatic(includesZero: false))
-        }
-        .appletChartLegend(node.string("legend"))
-        .chartOverlay { proxy in
-            GeometryReader { geometry in
-                Rectangle().fill(.clear).contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case .active(let location): hovered = key(at: location, proxy: proxy, geometry: geometry)
-                        case .ended: hovered = nil
-                        }
-                    }
-                    .onTapGesture { location in
-                        if let key = key(at: location, proxy: proxy, geometry: geometry) { pick(key) }
-                    }
-                if let hovered {
-                    placedTooltip(hovered, proxy: proxy, geometry: geometry)
+            if !isPie, let focus, let anchor = AppletChartSelection.rows(at: focus, in: node).first?.point {
+                if selection.usesPointPicking {
+                    PointMark(x: .value(xTitle, anchor.x[keyPath: x]), y: .value(yTitle, anchor.y[keyPath: y]))
+                        .symbolSize(92)
+                        .foregroundStyle(theme.ink.opacity(0.45))
+                        .zIndex(-1)
+                } else {
+                    pointer(at: anchor, key: focus)
                 }
             }
         }
+        .when(!colors.isEmpty) { $0.chartForegroundStyleScale(domain: colors.map(\.name), range: colors.map(\.color)) }
+        .when(!node.chartStyle.symbols.isEmpty && !colors.isEmpty) {
+            $0.chartSymbolScale(domain: colors.map(\.name), range: colors.map { symbol(node.chartStyle.symbols[$0.name]) })
+        }
+        .modifier(AppletChartAxes(node: node, session: session))
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                interaction(proxy, geometry: geometry)
+                presentationOverlay(proxy, geometry: geometry)
+                coordinateQueries(proxy, geometry: geometry)
+            }
+        }
+        .when(node.props["y2_type"] != nil && node.string("y2_label") != nil) { plot in
+            HStack(spacing: 3) {
+                plot
+                Text(node.string("y2_label") ?? "").font(.caption).foregroundStyle(.secondary)
+                    .fixedSize().rotationEffect(.degrees(90)).frame(width: 16)
+            }
+        }
         .accessibilityLabel(node.string("label") ?? node.string("y_label") ?? "Chart")
+        .modifier(AppletChartLegend(node: node, seriesColors: colorsBySeries, session: session))
+    }
+
+    private func usesVectorPlot(_ mark: AppletNode) -> Bool {
+        guard let first = mark.points.first else { return false }
+        if mark.flag("function_plot") { return xAxis == .number && yAxis == .number }
+        guard mark.flag("vectorized") || node.flag("vectorized"),
+              mark.hasUniformAccessibilityOverrides,
+              !mark.flag("labels"), !mark.flag("symbol"),
+              mark.string("shape") == nil, mark.string("shape_by") == nil,
+              mark.kind != .rule || mark.string("label") == nil else { return false }
+        let hasHorizontalBounds = horizontalBounds(first) != nil
+        let hasVerticalBounds = verticalBounds(first) != nil
+        return mark.points.allSatisfy {
+            (horizontalBounds($0) != nil) == hasHorizontalBounds
+                && (verticalBounds($0) != nil) == hasVerticalBounds
+        }
+    }
+
+    private func vectorPlot(
+        _ mark: AppletNode,
+        angles: [Range<Double>] = [],
+        colorDomain: ClosedRange<Double>?,
+        colorsBySeries: [String: Color],
+        sizeDomain: ClosedRange<Double>? = nil
+    ) -> AppletChartVectorPlot<X, Y> {
+        let color = theme.appletColor(mark.string("color")) ?? (mark.kind == .rule ? theme.ink3 : palette[0])
+        let rows = mark.points.enumerated().compactMap { index, point -> AppletChartVectorPlot<X, Y>.Row? in
+            let angle = angles.indices.contains(index) ? angles[index] : 0..<0
+            let radii = AppletChart.sectorRadii(point, in: mark)
+            guard mark.kind != .sector || (!angle.isEmpty && radii.inner < radii.outer) else { return nil }
+            let series = AppletChart.series(of: point, in: mark)
+            let seriesColor = series.flatMap { colorsBySeries[$0] }
+            return AppletChartVectorPlot<X, Y>.Row(
+                x: point.x[keyPath: x],
+                y: point.y[keyPath: y],
+                date: point.x.date,
+                xStart: (point.xStart ?? point.x)[keyPath: x],
+                xEnd: (point.xEnd ?? point.x)[keyPath: x],
+                yStart: (point.yStart ?? point.y)[keyPath: y],
+                yEnd: (point.yEnd ?? point.y)[keyPath: y],
+                angleStart: angle.lowerBound,
+                angleEnd: angle.upperBound,
+                innerRadius: radii.outer > 0 ? radii.inner / radii.outer : 0,
+                outerRadius: radii.outer,
+                size: symbolSize(mark, point, domain: sizeDomain, fallback: 50),
+                stroke: stroke(mark, point: point, width: mark.kind == .rule ? 1 : 2),
+                color: rowColor(point, in: mark, domain: colorDomain) ?? seriesColor ?? color,
+                series: series ?? "",
+                strand: mark.id + "/" + (point.series ?? ""),
+                opacity: CGFloat(opacity(mark, point, at: index)),
+                accessibilityLabel: mark.accessibilityLabel(for: point) ?? "",
+                accessibilityValue: mark.accessibilityValue(for: point) ?? ""
+            )
+        }
+        return AppletChartVectorPlot(
+            mark: mark,
+            rows: rows,
+            xTitle: xTitle,
+            yTitle: yTitle,
+            xUnit: xAxis == .date ? unit : nil,
+            isHorizontal: picksY,
+            color: color,
+            hasRowColors: mark.string("color_by") != nil,
+            usesSeriesSymbols: mark.kind == .point && mark.points.contains { hasSeriesSymbol(mark, $0) },
+            stroke: stroke(mark, point: mark.points.first, width: mark.kind == .rule ? 1 : 2),
+            curve: curve(mark),
+            stacking: stacking(mark)
+        )
     }
 
     // MARK: - Marks
 
     @ChartContentBuilder
-    private func shape(_ mark: AppletNode, _ point: AppletChartPoint) -> some ChartContent {
+    private func shape(
+        _ mark: AppletNode,
+        _ point: AppletChartPoint,
+        angle: Range<Double>?,
+        sizeDomain: ClosedRange<Double>?
+    ) -> some ChartContent {
         let px = PlottableValue.value(xTitle, point.x[keyPath: x])
         let py = PlottableValue.value(yTitle, point.y[keyPath: y])
         // Without a series of its own, every line in a chart would join into one.
         let strand = PlottableValue.value("Mark", mark.id + "/" + (point.series ?? ""))
         switch mark.kind {
         case .bar:
-            if xAxis == .date {
-                labelled(BarMark(x: .value(xTitle, point.x.date, unit: unit), y: py, stacking: stacking(mark)), mark, point)
-                    .cornerRadius(mark.number("corner_radius") ?? 2)
-            } else if picksY {
-                labelled(BarMark(x: px, y: py, height: thickness(mark), stacking: stacking(mark)), mark, point)
-                    .cornerRadius(mark.number("corner_radius") ?? 2)
-            } else {
-                labelled(BarMark(x: px, y: py, width: thickness(mark), stacking: stacking(mark)), mark, point)
-                    .cornerRadius(mark.number("corner_radius") ?? 2)
-            }
+            labelled(bar(mark, point, x: px, y: py), mark, point)
+                .cornerRadius(mark.number("corner_radius") ?? 2)
         case .line:
             LineMark(x: px, y: py, series: strand)
                 .interpolationMethod(curve(mark))
-                .lineStyle(stroke(mark, width: 2))
+                .lineStyle(stroke(mark, point: point, width: 2))
             if mark.flag("symbol") || mark.flag("labels") {
-                labelled(PointMark(x: px, y: py), mark, point)
-                    .symbolSize(mark.flag("symbol") ? mark.number("size") ?? 36 : 0)
+                labelled(symbolized(PointMark(x: px, y: py), mark, point), mark, point)
+                    .symbolSize(mark.flag("symbol") ? symbolSize(mark, point, domain: sizeDomain, fallback: 36) : 0)
             }
         case .area:
-            AreaMark(x: px, y: py, series: strand, stacking: stacking(mark))
+            area(mark, point, x: px, y: py, series: strand)
                 .interpolationMethod(curve(mark))
+        case .rectangle:
+            labelled(rectangle(mark, point, x: px, y: py), mark, point)
+                .cornerRadius(mark.number("corner_radius") ?? 0)
         case .sector:
+            if let angle, !angle.isEmpty {
+                sector(mark, point, angle: angle)
+            }
+        case .point:
+            labelled(symbolized(PointMark(x: px, y: py), mark, point), mark, point)
+                .symbolSize(symbolSize(mark, point, domain: sizeDomain, fallback: 50))
+        default: ChartContentBuilder.buildBlock()
+        }
+    }
+
+    @ChartContentBuilder
+    private func sector(_ mark: AppletNode, _ point: AppletChartPoint, angle: Range<Double>) -> some ChartContent {
+        let radii = AppletChart.sectorRadii(point, in: mark)
+        if radii.inner < radii.outer {
             labelled(
                 SectorMark(
-                    angle: .value(yTitle, point.y.number),
-                    innerRadius: .ratio(min(max(mark.number("inner_radius") ?? 0, 0), 0.95)),
-                    angularInset: mark.number("gap") ?? 1
+                    angle: .value(yTitle, angle),
+                    innerRadius: .ratio(radii.inner / radii.outer),
+                    outerRadius: .ratio(radii.outer),
+                    angularInset: AppletChart.sectorGap(mark)
                 ),
-                mark, point
+                mark,
+                point
             )
             .cornerRadius(mark.number("corner_radius") ?? 2)
-        default:
-            // Points, and nothing else: rules are drawn apart from the rows.
-            labelled(PointMark(x: px, y: py), mark, point)
-                .symbolSize(mark.number("size") ?? 50)
         }
+    }
+
+    private func bar(
+        _ mark: AppletNode,
+        _ point: AppletChartPoint,
+        x px: PlottableValue<X>,
+        y py: PlottableValue<Y>
+    ) -> BarMark {
+        if let (start, end) = horizontalBounds(point) {
+            return BarMark(xStart: start, xEnd: end, y: py, height: thickness(mark))
+        }
+        if let (start, end) = verticalBounds(point) {
+            return BarMark(x: px, yStart: start, yEnd: end, width: thickness(mark))
+        }
+        if xAxis == .date {
+            return BarMark(x: .value(xTitle, point.x.date, unit: unit), y: py, stacking: stacking(mark))
+        }
+        if picksY {
+            return BarMark(x: px, y: py, height: thickness(mark), stacking: stacking(mark))
+        }
+        return BarMark(x: px, y: py, width: thickness(mark), stacking: stacking(mark))
+    }
+
+    private func area(
+        _ mark: AppletNode,
+        _ point: AppletChartPoint,
+        x px: PlottableValue<X>,
+        y py: PlottableValue<Y>,
+        series: PlottableValue<String>
+    ) -> AreaMark {
+        if let (start, end) = horizontalBounds(point) {
+            return AreaMark(xStart: start, xEnd: end, y: py, series: series)
+        }
+        if let (start, end) = verticalBounds(point) {
+            return AreaMark(x: px, yStart: start, yEnd: end, series: series)
+        }
+        return AreaMark(x: px, y: py, series: series, stacking: stacking(mark))
+    }
+
+    private func rectangle(
+        _ mark: AppletNode,
+        _ point: AppletChartPoint,
+        x px: PlottableValue<X>,
+        y py: PlottableValue<Y>
+    ) -> RectangleMark {
+        let width = thickness(mark)
+        let height = mark.number("height").map { MarkDimension.fixed(max(1, $0)) } ?? .automatic
+        switch (horizontalBounds(point), verticalBounds(point)) {
+        case (let (xStart, xEnd)?, let (yStart, yEnd)?):
+            return RectangleMark(xStart: xStart, xEnd: xEnd, yStart: yStart, yEnd: yEnd)
+        case (let (start, end)?, nil):
+            return RectangleMark(xStart: start, xEnd: end, y: py, height: height)
+        case (nil, let (start, end)?):
+            return RectangleMark(x: px, yStart: start, yEnd: end, width: width)
+        case (nil, nil):
+            return RectangleMark(x: px, y: py, width: width, height: height)
+        }
+    }
+
+    private func horizontalBounds(_ point: AppletChartPoint) -> (PlottableValue<X>, PlottableValue<X>)? {
+        guard let start = point.xStart, let end = point.xEnd else { return nil }
+        return (.value(xTitle, start[keyPath: x]), .value(xTitle, end[keyPath: x]))
+    }
+
+    private func verticalBounds(_ point: AppletChartPoint) -> (PlottableValue<Y>, PlottableValue<Y>)? {
+        guard let start = point.yStart, let end = point.yEnd else { return nil }
+        return (.value(yTitle, start[keyPath: y]), .value(yTitle, end[keyPath: y]))
     }
 
     @ChartContentBuilder
@@ -159,9 +358,22 @@ private struct AppletChartPlot<X: Plottable, Y: Plottable>: View {
     }
 
     @ChartContentBuilder
-    private func styled(_ content: some ChartContent, _ mark: AppletNode, _ point: AppletChartPoint) -> some ChartContent {
-        let shown = content.opacity(opacity(mark, point))
-        if let series = AppletChart.series(of: point, in: mark) {
+    private func styled(
+        _ content: some ChartContent,
+        _ mark: AppletNode,
+        _ point: AppletChartPoint,
+        at index: Int,
+        colorDomain: ClosedRange<Double>?
+    ) -> some ChartContent {
+        let shown = content.appletAccessibility(mark, point: point).opacity(opacity(mark, point, at: index))
+        let series = AppletChart.series(of: point, in: mark)
+        if let color = rowColor(point, in: mark, domain: colorDomain) {
+            if mark.kind == .bar, mark.string("stack") == "grouped", let series {
+                shown.foregroundStyle(color).position(by: .value("Series", series))
+            } else {
+                shown.foregroundStyle(color)
+            }
+        } else if let series {
             if mark.kind == .bar, mark.string("stack") == "grouped" {
                 shown.foregroundStyle(by: .value("Series", series)).position(by: .value("Series", series))
             } else {
@@ -173,18 +385,43 @@ private struct AppletChartPlot<X: Plottable, Y: Plottable>: View {
     }
 
     @ChartContentBuilder
-    private func rule(_ rule: AppletNode) -> some ChartContent {
-        if let value = AppletChart.ruleValue(rule, "x", on: xAxis) {
-            ruled(RuleMark(x: .value(xTitle, value[keyPath: x])), rule)
+    private func rules(_ rule: AppletNode) -> some ChartContent {
+        if rule.flag("rule_data") {
+            ForEach(Array(rule.points.enumerated()), id: \.offset) { _, point in
+                if let (start, end) = horizontalBounds(point) {
+                    ruled(RuleMark(xStart: start, xEnd: end, y: .value(yTitle, point.y[keyPath: y])), rule, point: point)
+                } else if let (start, end) = verticalBounds(point) {
+                    ruled(RuleMark(x: .value(xTitle, point.x[keyPath: x]), yStart: start, yEnd: end), rule, point: point)
+                } else if point.ruleAxis == "x" {
+                    ruled(RuleMark(x: .value(xTitle, point.x[keyPath: x])), rule, point: point)
+                } else if point.ruleAxis == "y" {
+                    ruled(RuleMark(y: .value(yTitle, point.y[keyPath: y])), rule, point: point)
+                }
+            }
+        } else if let value = AppletChart.ruleValue(rule, "x", on: xAxis) {
+            let px = PlottableValue.value(xTitle, value[keyPath: x])
+            if let start = AppletChart.ruleValue(rule, "y_start", on: yAxis),
+               let end = AppletChart.ruleValue(rule, "y_end", on: yAxis) {
+                ruled(RuleMark(x: px, yStart: .value(yTitle, start[keyPath: y]), yEnd: .value(yTitle, end[keyPath: y])), rule)
+            } else {
+                ruled(RuleMark(x: px), rule)
+            }
         } else if let value = AppletChart.ruleValue(rule, "y", on: yAxis) {
-            ruled(RuleMark(y: .value(yTitle, value[keyPath: y])), rule)
+            let py = PlottableValue.value(yTitle, value[keyPath: y])
+            if let start = AppletChart.ruleValue(rule, "x_start", on: xAxis),
+               let end = AppletChart.ruleValue(rule, "x_end", on: xAxis) {
+                ruled(RuleMark(xStart: .value(xTitle, start[keyPath: x]), xEnd: .value(xTitle, end[keyPath: x]), y: py), rule)
+            } else {
+                ruled(RuleMark(y: py), rule)
+            }
         }
     }
 
-    private func ruled(_ mark: RuleMark, _ rule: AppletNode) -> some ChartContent {
+    private func ruled(_ mark: RuleMark, _ rule: AppletNode, point: AppletChartPoint? = nil) -> some ChartContent {
         mark
+            .appletAccessibility(rule, point: point)
             .foregroundStyle(theme.appletColor(rule.string("color")) ?? theme.ink3)
-            .lineStyle(stroke(rule, width: 1))
+            .lineStyle(stroke(rule, point: point, width: 1))
             .opacity(min(max(rule.number("opacity") ?? 1, 0), 1))
             .annotation(position: .top, alignment: .trailing, spacing: 2) {
                 if let label = rule.string("label") {
@@ -210,92 +447,18 @@ private struct AppletChartPlot<X: Plottable, Y: Plottable>: View {
             .zIndex(-1)
     }
 
-    // MARK: - Reading the pointer
-
-    private func key(at location: CGPoint, proxy: ChartProxy, geometry: GeometryProxy) -> AppletValue? {
-        guard let anchor = proxy.plotFrame else { return nil }
-        let frame = geometry[anchor]
-        guard frame.contains(location) else { return nil }
-        let local = CGPoint(x: location.x - frame.minX, y: location.y - frame.minY)
-        if isPie { return AppletChart.slice(at: local, in: frame.size, of: node) }
-        let value: AppletChartValue? = switch (picksY ? yAxis : xAxis, picksY) {
-        case (.category, false): proxy.value(atX: local.x, as: String.self).map(AppletChartValue.category)
-        case (.category, true): proxy.value(atY: local.y, as: String.self).map(AppletChartValue.category)
-        case (.number, false): proxy.value(atX: local.x, as: Double.self).map(AppletChartValue.number)
-        case (.number, true): proxy.value(atY: local.y, as: Double.self).map(AppletChartValue.number)
-        case (.date, false): proxy.value(atX: local.x, as: Date.self).map(AppletChartValue.date)
-        case (.date, true): proxy.value(atY: local.y, as: Date.self).map(AppletChartValue.date)
-        }
-        return value.flatMap { AppletChart.key(nearest: $0, in: node) }
-    }
-
-    /// The values under the pointer, beside what they belong to: right of it, or left when
-    /// that would run out of room. A pie keeps them in its corner.
-    private func placedTooltip(_ key: AppletValue, proxy: ChartProxy, geometry: GeometryProxy) -> some View {
-        let frame = proxy.plotFrame.map { geometry[$0] } ?? .zero
-        let anchor = isPie ? nil : AppletChart.rows(at: key, in: node).first?.point
-        var span: ClosedRange<CGFloat> = 0...0
-        var top = frame.minY + 6
-        if let anchor, picksY {
-            // Horizontal bars: at the far end of the row, clear of the names on the left.
-            let value = anchor.y[keyPath: y]
-            top = frame.minY + (proxy.positionRange(forY: value)?.lowerBound ?? proxy.position(forY: value) ?? 0)
-            span = frame.width...frame.width
-        } else if let anchor {
-            let value = anchor.x[keyPath: x]
-            span = proxy.positionRange(forX: value) ?? proxy.position(forX: value).map { $0...$0 } ?? span
-        }
-        let flips = frame.minX + span.upperBound > geometry.size.width * 0.55
-        // It takes no room of its own: laid out over the chart it would come between the pointer
-        // and the hover area, which would then see the pointer leave.
-        return tooltip(key)
-            .frame(width: 0, height: 0, alignment: flips ? .topTrailing : .topLeading)
-            .offset(
-                x: frame.minX + (flips ? span.lowerBound - 8 : span.upperBound + 8),
-                y: max(0, min(top, geometry.size.height - 40))
-            )
-            .allowsHitTesting(false)
-    }
-
-    private func tooltip(_ key: AppletValue) -> some View {
-        // An area and the line along its edge plot the same value: say it once.
-        var seen = Set<String>()
-        let rows = AppletChart.rows(at: key, in: node).filter { row in
-            seen.insert((AppletChart.series(of: row.point, in: row.mark) ?? "") + "\u{1F}" + valueText(row.point)).inserted
-        }
-        return VStack(alignment: .leading, spacing: 3) {
-            Text(key.text).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(theme.ink)
-            ForEach(Array(rows.prefix(10).enumerated()), id: \.offset) { _, row in
-                HStack(spacing: 5) {
-                    Circle().fill(color(of: row.point, in: row.mark)).frame(width: 6, height: 6)
-                    if !isPie, let name = AppletChart.series(of: row.point, in: row.mark) {
-                        Text(name).foregroundStyle(theme.ink2)
-                    }
-                    Spacer(minLength: 6)
-                    Text(valueText(row.point)).foregroundStyle(theme.ink).monospacedDigit()
-                }
-            }
-            if rows.count > 10 {
-                Text("and \(rows.count - 10) more").foregroundStyle(theme.ink3)
-            }
-        }
-        .font(.system(size: 10.5))
-        .padding(.horizontal, 8).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 6).fill(theme.panel))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.line, lineWidth: 0.5))
-        .fixedSize()
-    }
-
     // MARK: - Settings
 
-    private var xAxis: AppletChart.Axis { AppletChart.Axis(node.string("x_type")) }
-    private var yAxis: AppletChart.Axis { AppletChart.Axis(node.string("y_type")) }
-    private var isPie: Bool { AppletChart.isPie(node) }
-    private var picksY: Bool { AppletChart.picksY(node) }
+    var xAxis: AppletChart.Axis { AppletChart.Axis(node.string("x_type")) }
+    var yAxis: AppletChart.Axis { AppletChart.Axis(node.string("y_type")) }
+    var isPie: Bool { AppletChart.isPie(node) }
+    var picksY: Bool { AppletChart.picksY(node) }
     private var hasBars: Bool { node.children.contains { $0.kind == .bar } }
-    private var xTitle: String { node.string("x_label") ?? "x" }
-    private var yTitle: String { node.string("y_label") ?? "y" }
-    private var focus: AppletValue? { hovered ?? picked }
+    var xTitle: String { node.string("x_label") ?? "x" }
+    var yTitle: String { node.string("y_label") ?? "y" }
+    private var focus: AppletValue? {
+        hovered ?? (selection.usesDragSelection || selection == .points ? nil : picked)
+    }
 
     /// How wide a bar on a date axis is: one of these units of time.
     private var unit: Calendar.Component {
@@ -310,8 +473,10 @@ private struct AppletChartPlot<X: Plottable, Y: Plottable>: View {
     }
 
     /// The value a row measures: the number along the axis that is not its category.
-    private func valueText(_ point: AppletChartPoint) -> String {
-        let value = picksY ? point.x : point.y
+    func valueText(_ point: AppletChartPoint) -> String {
+        let value = picksY ? point.x : (point.sourceY ?? point.y)
+        let axis = AppletChartAxisOptions(chart: node, name: point.sourceY != nil ? "y2" : (picksY ? "x" : "y"))
+        if axis.format != nil { return axis.label(value) }
         guard case .number(let number) = value else { return value.label }
         return number.formatted(.number.precision(.fractionLength(0...2)))
     }
@@ -329,37 +494,18 @@ private struct AppletChartPlot<X: Plottable, Y: Plottable>: View {
         mark.number("width").map { .fixed(max(1, $0)) } ?? .automatic
     }
 
-    private func curve(_ mark: AppletNode) -> InterpolationMethod {
-        switch mark.string("curve") {
-        case "smooth": .catmullRom
-        case "monotone": .monotone
-        case "step": .stepCenter
-        case "step_start": .stepStart
-        case "step_end": .stepEnd
-        default: .linear
-        }
-    }
-
-    private func stroke(_ mark: AppletNode, width: CGFloat) -> StrokeStyle {
-        StrokeStyle(
-            lineWidth: mark.number("width").map { min(max($0, 0.5), 12) } ?? width,
-            lineCap: .round,
-            lineJoin: .round,
-            dash: mark.flag("dash") ? [5, 4] : []
-        )
-    }
-
     /// A lone area is a wash under its line; stacked areas are read as fills. Everything but
     /// the picked or hovered value steps back, where a mark stands for one value.
-    private func opacity(_ mark: AppletNode, _ point: AppletChartPoint) -> Double {
+    private func opacity(_ mark: AppletNode, _ point: AppletChartPoint, at index: Int) -> Double {
         let own = mark.number("opacity") ?? (mark.kind == .area ? (point.series == nil ? 0.3 : 0.8) : 1)
         let recedes = mark.kind == .bar || mark.kind == .point || mark.kind == .sector
-        return min(max(own, 0), 1) * (recedes && focus != nil && point.key != focus ? 0.4 : 1)
+        let fades = recedes && focus.map { selection.key(for: point, in: mark, at: index) != $0 } == true
+        return min(max(own, 0), 1) * (fades ? 0.4 : 1)
     }
 
     // MARK: - Colours
 
-    private var palette: [Color] {
+    var palette: [Color] {
         let chosen = node.palette.compactMap { theme.appletColor($0) }
         return chosen.isEmpty ? AppletChartPalette.colors(dark: theme.isDark) : chosen
     }
@@ -378,17 +524,47 @@ private struct AppletChartPlot<X: Plottable, Y: Plottable>: View {
         }
     }
 
-    private func color(of point: AppletChartPoint, in mark: AppletNode) -> Color {
+    private var numericColorDomain: ClosedRange<Double>? {
+        let values = AppletChart.plots(in: node).lazy.flatMap(\.points).compactMap { point in
+            numericColorValue(point.color)
+        }
+        guard let low = values.min(), let high = values.max() else { return nil }
+        let start = AppletChart.finiteSetting("color_min", in: node) ?? low
+        let end = AppletChart.finiteSetting("color_max", in: node) ?? high
+        return start <= end ? start...end : low...high
+    }
+
+    private func numericColorValue(_ value: AppletChartValue?) -> Double? {
+        switch value {
+        case .number(let number) where number.isFinite: number
+        case .category(let label): Double(label).flatMap { $0.isFinite ? $0 : nil }
+        default: nil
+        }
+    }
+
+    private func rowColor(
+        _ point: AppletChartPoint,
+        in mark: AppletNode,
+        domain: ClosedRange<Double>?
+    ) -> Color? {
+        guard let value = point.color else { return nil }
+        if let number = numericColorValue(value), let domain {
+            let range = domain.upperBound / 2 - domain.lowerBound / 2
+            let clamped = min(max(number, domain.lowerBound), domain.upperBound)
+            let fraction = range > 0 ? (clamped / 2 - domain.lowerBound / 2) / range : 0.5
+            let low = theme.appletColor(mark.string("color_low") ?? node.string("color_low")) ?? theme.panel
+            let high = theme.appletColor(mark.string("color_high") ?? node.string("color_high")) ?? palette[0]
+            return low.mix(with: high, by: fraction)
+        }
+        return theme.appletColor(value.label)
+    }
+
+    func color(of point: AppletChartPoint, in mark: AppletNode) -> Color {
+        if let color = rowColor(point, in: mark, domain: numericColorDomain) { return color }
         guard let name = AppletChart.series(of: point, in: mark) else {
             return theme.appletColor(mark.string("color")) ?? palette[0]
         }
         return seriesColors.first { $0.name == name }?.color ?? palette[0]
-    }
-
-    private func domain(_ axis: String) -> ClosedRange<Double>? {
-        guard (axis == "x" ? xAxis : yAxis) == .number, !isPie,
-              let low = node.number(axis + "_min"), let high = node.number(axis + "_max"), high > low else { return nil }
-        return low...high
     }
 }
 
@@ -403,7 +579,7 @@ enum AppletChartPalette {
     private static let dark = ["#338CED", "#E76624", "#00A888", "#D28E05", "#E24D8B", "#0AAC23", "#9887EF", "#EB6263"]
 }
 
-private extension View {
+extension View {
     @ViewBuilder
     func when<Changed: View>(_ condition: Bool, @ViewBuilder _ change: (Self) -> Changed) -> some View {
         if condition { change(self) } else { self }

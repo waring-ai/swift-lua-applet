@@ -278,7 +278,7 @@ struct AppletNodeView: View {
             }
         case .chart:
             AppletChartView(node: node, session: session)
-        case .bar, .line, .area, .point, .rule, .sector:
+        case .bar, .line, .area, .point, .rule, .sector, .rectangle, .surface:
             // Marks are drawn by the chart that holds them; the script cannot place one elsewhere.
             EmptyView()
         }

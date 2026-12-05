@@ -18,62 +18,114 @@ nonisolated enum AppletChart {
         var errorDescription: String? { message }
     }
 
-    static let maxSeries = 24
-
     // MARK: - Resolving a chart
 
     /// Settles the chart's axis types and converts every point to them. Afterwards the chart's
     /// `x_type` and `y_type` say what the view should plot.
     static func resolve(_ chart: inout AppletNode) throws {
-        if chart.children.contains(where: { $0.kind == .sector }) {
-            guard chart.children.count == 1 else {
-                throw Failure(message: "chart '\(chart.id)': ui.sector must be the only mark in its chart")
+        let is3D = chart.number("dimension") == 3
+        if is3D {
+            try AppletChartCamera.validate(chart)
+            guard chart.children.allSatisfy({ [.point, .rule, .rectangle, .surface].contains($0.kind) }) else {
+                throw Failure(message: "chart '\(chart.id)': dimension = 3 supports ui.point, ui.rule, ui.rectangle and ui.surface")
             }
-            try resolveSector(&chart.children[0])
+            for name in ["x", "y", "z"] {
+                if let given = chart.string(name + "_type"), given != Axis.number.rawValue {
+                    throw Failure(message: "chart '\(chart.id)': dimension = 3 requires numeric axes")
+                }
+                chart.props[name + "_type"] = .string(Axis.number.rawValue)
+            }
+        } else if chart.children.contains(where: { $0.kind == .surface }) {
+            throw Failure(message: "chart '\(chart.id)': ui.surface requires dimension = 3")
+        } else if isPie(chart) {
+            guard chart.children.allSatisfy({ $0.kind == .sector }) else {
+                throw Failure(message: "chart '\(chart.id)': ui.sector cannot share a chart with Cartesian marks")
+            }
+            for index in chart.children.indices {
+                try resolveSector(&chart.children[index])
+            }
             chart.props["x_type"] = .string(Axis.category.rawValue)
             chart.props["y_type"] = .string(Axis.number.rawValue)
+            try AppletChartSecondaryAxis.resolve(&chart)
             return
         }
         let x = try axis("x", of: chart)
         let y = try axis("y", of: chart)
         let picksY = y == .category && x != .category
         for index in chart.children.indices {
-            var mark = chart.children[index]
-            if mark.kind == .rule {
-                try checkRule(mark, x: x, y: y)
-                continue
+            let mark = chart.children[index]
+            if mark.flag("function_plot"), (x != .number || y != .number) {
+                throw Failure(message: "ui.\(mark.kind.rawValue) '\(mark.id)': function plots require numeric axes")
             }
-            for position in mark.points.indices {
-                let raw = mark.points[position]
-                mark.points[position] = AppletChartPoint(
-                    x: try convert(raw.x, to: x, axis: "x", of: mark),
-                    y: try convert(raw.y, to: y, axis: "y", of: mark),
-                    series: raw.series,
-                    key: key(picksY ? raw.y : raw.x)
-                )
+            if mark.kind == .rule, !mark.flag("rule_data") {
+                try checkRule(mark, x: x, y: y, is3D: is3D)
+            } else {
+                chart.children[index].points = try mark.points.map {
+                    try resolvePoint($0, of: mark, x: x, y: y, picksY: picksY, is3D: is3D)
+                }
+                if mark.kind == .surface, AppletChartSamples(mark: chart.children[index], surface: true) == nil {
+                    throw Failure(message: "ui.surface '\(mark.id)' needs a complete grid with distinct x and z values")
+                }
             }
-            chart.children[index] = mark
         }
         chart.props["x_type"] = .string(x.rawValue)
         chart.props["y_type"] = .string(y.rawValue)
-        let names = seriesNames(in: chart)
-        guard names.count <= maxSeries else {
-            throw Failure(message: "chart '\(chart.id)' has \(names.count) series; a chart can tell at most \(maxSeries) apart, so group the rest in SQL")
+        try AppletChartSecondaryAxis.resolve(&chart)
+    }
+
+    private static func resolvePoint(
+        _ raw: AppletChartPoint,
+        of mark: AppletNode,
+        x: Axis,
+        y: Axis,
+        picksY: Bool,
+        is3D: Bool
+    ) throws -> AppletChartPoint {
+        var point = raw
+        if raw.ruleAxis != "y" { point.x = try convert(raw.x, to: x, axis: "x", of: mark) }
+        if raw.ruleAxis != "x" { point.y = try convert(raw.y, to: y, axis: "y", of: mark) }
+        point.xStart = try raw.xStart.map { try convert($0, to: x, axis: "x_start", of: mark) }
+        point.xEnd = try raw.xEnd.map { try convert($0, to: x, axis: "x_end", of: mark) }
+        point.yStart = try raw.yStart.map { try convert($0, to: y, axis: "y_start", of: mark) }
+        point.yEnd = try raw.yEnd.map { try convert($0, to: y, axis: "y_end", of: mark) }
+        if is3D {
+            guard let z = raw.z else {
+                throw Failure(message: "ui.\(mark.kind.rawValue) '\(mark.id)': dimension = 3 requires a z column")
+            }
+            point.z = try convert(z, to: .number, axis: "z", of: mark)
+            point.zStart = try raw.zStart.map { try convert($0, to: .number, axis: "z_start", of: mark) }
+            point.zEnd = try raw.zEnd.map { try convert($0, to: .number, axis: "z_end", of: mark) }
+            try check3DRanges(mark, bounds: [
+                (point.xStart, point.xEnd), (point.yStart, point.yEnd), (point.zStart, point.zEnd),
+            ])
+        } else {
+            let count = [point.xStart, point.yStart].compactMap { $0 }.count
+            if count > 1, [.bar, .area, .rule].contains(mark.kind) {
+                throw Failure(message: "ui.\(mark.kind.rawValue) '\(mark.id)' accepts an interval on only one axis")
+            }
+            if mark.kind == .rule, count == 0, point.ruleAxis == nil {
+                throw Failure(message: "ui.rule '\(mark.id)' needs one position column, or a position and an interval")
+            }
         }
+        point.key = key(picksY ? raw.y : raw.x)
+        return point
     }
 
     private static func resolveSector(_ mark: inout AppletNode) throws {
         for position in mark.points.indices {
-            let raw = mark.points[position]
-            let angle = try convert(raw.y, to: .number, axis: "angle", of: mark)
-            guard angle.number >= 0 else {
-                throw Failure(message: "ui.sector '\(mark.id)': angle values must not be negative, but found \(angle.label)")
+            var point = mark.points[position]
+            point.y = try convert(point.y, to: .number, axis: "angle", of: mark)
+            guard point.y.number >= 0 else {
+                throw Failure(message: "ui.sector '\(mark.id)': angle values must not be negative, but found \(point.y.label)")
             }
-            let name = raw.x.label
-            mark.points[position] = AppletChartPoint(x: .category(name), y: angle, series: name, key: .string(name))
+            let name = point.x.label
+            point.x = .category(name)
+            point.series = name
+            point.key = .string(name)
+            mark.points[position] = point
         }
-        guard Set(mark.points.compactMap(\.series)).count <= maxSeries else {
-            throw Failure(message: "ui.sector '\(mark.id)' has more than \(maxSeries) slices; group the small ones in SQL")
+        guard mark.points.reduce(0, { $0 + $1.y.number }).isFinite else {
+            throw Failure(message: "ui.sector '\(mark.id)': the sum of all angles must be finite")
         }
     }
 
@@ -86,21 +138,84 @@ nonisolated enum AppletChart {
         }
         var values: [AppletChartValue] = []
         for mark in chart.children {
-            if mark.kind == .rule {
-                if let value = mark.props[name] { values.append(plotted(value)) }
+            if mark.kind == .rule, !mark.flag("rule_data") {
+                for channel in [name, name + "_start", name + "_end"] {
+                    if let value = mark.props[channel] { values.append(plotted(value)) }
+                }
             } else {
-                values += mark.points.map { name == "x" ? $0.x : $0.y }
+                for point in mark.points {
+                    if name == "x", point.ruleAxis != "y" {
+                        values += [point.x, point.xStart, point.xEnd].compactMap { $0 }
+                    } else if name == "y", point.ruleAxis != "x" {
+                        values += [point.y, point.yStart, point.yEnd].compactMap { $0 }
+                    }
+                }
             }
         }
+        if name == "y", values.isEmpty, AppletChartSecondaryAxis.isRequested(in: chart) { return .number }
         let numeric = !values.isEmpty && values.allSatisfy { if case .number = $0 { true } else { false } }
         return numeric ? .number : .category
     }
 
-    private static func checkRule(_ rule: AppletNode, x: Axis, y: Axis) throws {
-        switch (rule.props["x"], rule.props["y"]) {
-        case (let value?, nil): _ = try convert(plotted(value), to: x, axis: "x", of: rule)
-        case (nil, let value?): _ = try convert(plotted(value), to: y, axis: "y", of: rule)
-        default: throw Failure(message: "ui.rule '\(rule.id)' needs either x or y: the value to draw the line at")
+    private static func checkRule(_ rule: AppletNode, x: Axis, y: Axis, is3D: Bool) throws {
+        let xValue = rule.props["x"]
+        let yValue = rule.props["y"]
+        if is3D {
+            let bounds = try ["x", "y", "z"].map { name in
+                let bounds = try ruleBounds(rule, on: name, as: .number)
+                if bounds.0 == nil {
+                    guard let value = rule.props[name] else {
+                        throw Failure(message: "ui.rule '\(rule.id)' needs a numeric position or interval on the \(name) axis")
+                    }
+                    _ = try convert(plotted(value), to: .number, axis: name, of: rule)
+                }
+                return bounds
+            }
+            try check3DRanges(rule, bounds: bounds)
+            return
+        }
+        switch (xValue, yValue) {
+        case (let value?, nil):
+            _ = try convert(plotted(value), to: x, axis: "x", of: rule)
+            _ = try ruleBounds(rule, on: "y", as: y)
+        case (nil, let value?):
+            _ = try convert(plotted(value), to: y, axis: "y", of: rule)
+            _ = try ruleBounds(rule, on: "x", as: x)
+        default:
+            throw Failure(message: "ui.rule '\(rule.id)' needs either x or y: the value to draw the line at")
+        }
+    }
+
+    private static func check3DRanges(
+        _ mark: AppletNode,
+        bounds: [(AppletChartValue?, AppletChartValue?)]
+    ) throws {
+        let expected = mark.kind == .rectangle ? 2 : mark.kind == .rule ? 1 : 0
+        let actual = bounds.filter { $0.0 != nil || $0.1 != nil }
+        guard actual.count == expected, actual.allSatisfy({
+            guard let start = $0.0, let end = $0.1 else { return false }
+            return start.number < end.number
+        }) else {
+            throw Failure(message: "ui.\(mark.kind.rawValue) '\(mark.id)' requires \(expected) increasing axis intervals in a 3D chart")
+        }
+    }
+
+    private static func ruleBounds(
+        _ rule: AppletNode,
+        on name: String,
+        as axis: Axis
+    ) throws -> (AppletChartValue?, AppletChartValue?) {
+        let start = name + "_start"
+        let end = name + "_end"
+        switch (rule.props[start], rule.props[end]) {
+        case (nil, nil): return (nil, nil)
+        case (let lower?, let upper?):
+            return (
+                try convert(plotted(lower), to: axis, axis: start, of: rule),
+                try convert(plotted(upper), to: axis, axis: end, of: rule)
+            )
+        default:
+            throw Failure(message: "ui.rule '\(rule.id)' needs both \(start) and \(end) to draw an interval")
         }
     }
 
@@ -113,11 +228,15 @@ nonisolated enum AppletChart {
     private static func convert(_ value: AppletChartValue, to axis: Axis, axis name: String, of mark: AppletNode) throws -> AppletChartValue {
         switch (axis, value) {
         case (.category, _): return .category(value.label)
-        case (.number, .number): return value
+        case (.number, .number(let number)):
+            if number.isFinite { return value }
+            throw Failure(message: "ui.\(mark.kind.rawValue) '\(mark.id)': \(name) value must be finite")
         case (.number, .category(let text)):
             if let number = Double(text.trimmingCharacters(in: .whitespaces)), number.isFinite { return .number(number) }
             throw Failure(message: "ui.\(mark.kind.rawValue) '\(mark.id)': \(name) value \"\(text)\" is not a number")
-        case (.date, .number(let seconds)): return .date(Date(timeIntervalSince1970: seconds))
+        case (.date, .number(let seconds)):
+            if seconds.isFinite { return .date(Date(timeIntervalSince1970: seconds)) }
+            throw Failure(message: "ui.\(mark.kind.rawValue) '\(mark.id)': \(name) timestamp must be finite")
         case (.date, .category(let text)):
             if let date = date(text) { return .date(date) }
             throw Failure(message: "ui.\(mark.kind.rawValue) '\(mark.id)': \(name) value \"\(text)\" is not a date; use YYYY-MM-DD, YYYY-MM-DD HH:MM:SS or Unix seconds")
@@ -229,21 +348,71 @@ nonisolated enum AppletChart {
         }
     }
 
-    /// The slice under a point in a pie drawn in `size`. Slices run clockwise from twelve
-    /// o'clock in the order of their rows, as Swift Charts draws them.
+    /// One ring has its own distribution of angles. Normalize each into a full turn before
+    /// drawing so repeated sectors share the same angle scale.
+    static func sectorAngles(in mark: AppletNode) -> [Range<Double>] {
+        let total = mark.points.reduce(0) { $0 + $1.y.number }
+        guard total > 0 else { return mark.points.map { _ in 0..<0 } }
+        var running = 0.0
+        return mark.points.map { point in
+            let start = running / total
+            running += point.y.number
+            return start..<(running / total)
+        }
+    }
+
+    static func sectorRadii(_ point: AppletChartPoint, in mark: AppletNode) -> (inner: Double, outer: Double) {
+        let outer = min(max(point.outerRadius ?? finiteSetting("outer_radius", in: mark) ?? 1, 0), 1)
+        let inner = min(max(point.innerRadius ?? finiteSetting("inner_radius", in: mark) ?? 0, 0), 0.95)
+        return (min(inner, outer), outer)
+    }
+
+    static func sectorGap(_ mark: AppletNode) -> Double {
+        // Match Swift Charts' saturation point so the visible and interactive gaps agree.
+        min(max(finiteSetting("gap", in: mark) ?? 1, 0), 16.0 / 3)
+    }
+
+    static func finiteSetting(_ name: String, in mark: AppletNode) -> Double? {
+        mark.number(name).flatMap { $0.isFinite ? $0 : nil }
+    }
+
+    /// Polar gestures include the empty center and gaps so a drag can cross between rings.
+    static func sectorGesture(at point: CGPoint, in size: CGSize, of chart: AppletNode) -> [String: AppletValue]? {
+        let radius = min(size.width, size.height) / 2
+        guard radius.isFinite, radius > 0 else { return nil }
+        let dx = point.x - size.width / 2
+        let dy = point.y - size.height / 2
+        let distance = hypot(dx, dy)
+        let degrees = distance == 0 ? 0 : atan2(dx, -dy) * 180 / .pi
+        var fields: [String: AppletValue] = [
+            "angle": .number(degrees < 0 ? degrees + 360 : degrees),
+            "radius": .number(distance / radius),
+        ]
+        fields["slice"] = slice(at: point, in: size, of: chart)
+        return fields
+    }
+
+    /// Slices run clockwise from twelve o'clock. Swift Charts measures each inset in points
+    /// perpendicular to the radial edge, so a gap subtends more of the angle near the center.
     static func slice(at point: CGPoint, in size: CGSize, of chart: AppletNode) -> AppletValue? {
-        guard let mark = plots(in: chart).first(where: { $0.kind == .sector }) else { return nil }
         let offset = CGVector(dx: point.x - size.width / 2, dy: point.y - size.height / 2)
         let reach = hypot(offset.dx, offset.dy)
-        let total = mark.points.reduce(0) { $0 + $1.y.number }
-        guard reach > 0, reach <= min(size.width, size.height) / 2, total > 0 else { return nil }
-        var turn = atan2(offset.dx, -offset.dy) / (2 * .pi)
+        let radius = min(size.width, size.height) / 2
+        guard radius > 0, reach <= radius else { return nil }
+        var turn = reach == 0 ? 0 : atan2(offset.dx, -offset.dy) / (2 * .pi)
         if turn < 0 { turn += 1 }
-        var running = 0.0
-        for point in mark.points {
-            running += point.y.number
-            if turn * total < running { return point.key }
+        for mark in plots(in: chart).reversed() where mark.kind == .sector {
+            for (point, angles) in zip(mark.points, sectorAngles(in: mark)) where angles.contains(turn) {
+                let radii = sectorRadii(point, in: mark)
+                guard radii.outer > radii.inner, reach >= radius * radii.inner, reach <= radius * radii.outer else {
+                    continue
+                }
+                let distance = min(turn - angles.lowerBound, angles.upperBound - turn) * 2 * .pi
+                if (angles.lowerBound == 0 && angles.upperBound == 1) || sin(min(distance, .pi / 2)) * reach >= sectorGap(mark) {
+                    return point.key
+                }
+            }
         }
-        return mark.points.last?.key
+        return nil
     }
 }

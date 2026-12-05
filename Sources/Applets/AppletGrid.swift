@@ -39,7 +39,7 @@ nonisolated enum AppletGrid {
                 throw Failure(message: "columns on '\(id)' must be a count from 1 to \(maxColumns), or 1 to \(maxColumns) widths such as \"200 1fr 2fr\": points, or fr for a share of the room left")
             }
             return tracks
-        case .bool?:
+        default:
             throw Failure(message: "columns on '\(id)' must be a count or a list of widths")
         }
     }

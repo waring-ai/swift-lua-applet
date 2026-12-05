@@ -53,6 +53,8 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
     private var writes: [String: AppletValue] = [:]
     private var log: [AppletLogLine] = []
     private var kinds: [String: AppletNode.Kind] = [:]
+    private var chartCameraIDs: Set<String> = []
+    private var chartSelectionInputs: [String: AppletChartSelection.Input] = [:]
     private var given: [String: AppletValue] = [:]
     private var rendering = false
     private var drawingFrame = false
@@ -232,7 +234,8 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             let state = try LuaState(limits: limits)
             try state.installModule("metal", open: luaopen_metal)
             register(on: state)
-            try state.run(AppletPrelude.source, name: "applets")
+            let chartBudget = "local chartValueBudget = \(limits.maxValues)\n"
+            try state.run(chartBudget + AppletPrelude.source, name: "applets")
             setRunning(state)
             try configure(state)
             lua = state
@@ -323,9 +326,47 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             }
             var initial: [String: AppletValue] = [:]
             var kinds: [String: AppletNode.Kind] = [:]
+            var cameraIDs: Set<String> = []
+            var selectionInputs: [String: AppletChartSelection.Input] = [:]
             var given: [String: AppletValue] = [:]
-            for node in tree.flattened {
+            let nodes = tree.flattened
+            var ids = Set(nodes.map(\.id))
+            for node in nodes {
                 kinds[node.id] = node.kind
+                if node.kind == .chart { selectionInputs[node.id] = AppletChartSelection.Input(node) }
+                if let id = AppletChartCamera.bindingID(of: node) {
+                    guard ids.insert(id).inserted else {
+                        throw AppletChart.Failure(message: "chart '\(node.id)': camera pose id '\(id)' is already in use")
+                    }
+                    cameraIDs.insert(id)
+                    let start = AppletChartCamera(node).initial
+                    given[id] = start
+                    if values[id] == nil {
+                        initial[id] = start
+                        values[id] = start
+                    } else if let before = self.given[id], before != start, writes[id] == nil {
+                        writes[id] = start
+                        values[id] = start
+                    }
+                }
+                for axis in AppletChartAxisOptions.axes(of: node) {
+                    guard let id = axis.scrollID else { continue }
+                    guard ids.insert(id).inserted else {
+                        throw AppletChart.Failure(message: "chart '\(node.id)': scroll position id '\(id)' is already in use")
+                    }
+                    if let start = axis.scrollStart.map(AppletChartAxisOptions.controlValue) {
+                        given[id] = start
+                        if let before = self.given[id], before != start, writes[id] == nil {
+                            writes[id] = start
+                            values[id] = start
+                        }
+                    }
+                    if values[id] == nil {
+                        let start = axis.scrollDefault
+                        initial[id] = start
+                        values[id] = start
+                    }
+                }
                 guard let start = Self.initialValue(for: node) else { continue }
                 given[node.id] = start
                 if values[node.id] == nil {
@@ -339,6 +380,8 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                 }
             }
             self.kinds = kinds
+            chartCameraIDs = cameraIDs
+            chartSelectionInputs = selectionInputs
             self.given = given
             return AppletStep(
                 tree: tree,
@@ -375,6 +418,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
     // MARK: - Host functions
 
     private func register(on lua: LuaState) {
+        AppletChartBins.register(on: lua)
         lua.register("get", in: "__host") { [unowned self] arguments in
             guard let id = arguments.first?.stringValue, let value = self.values[id] else { return [.nil] }
             return [self.luaValue(value, for: id)]
@@ -386,7 +430,21 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             guard let id = arguments.first?.stringValue else {
                 throw LuaError(kind: .host, message: "ui.set needs an element id")
             }
-            guard let value = AppletValue(lua: arguments.count > 1 ? arguments[1] : .nil) else {
+            let raw = arguments.count > 1 ? arguments[1] : .nil
+            let value: AppletValue
+            if self.chartCameraIDs.contains(id), raw != .nil {
+                guard let table = raw.tableValue, let pose = AppletChartCamera.value(table) else {
+                    throw LuaError(kind: .host, message: "ui.set needs finite azimuth and inclination for camera pose '\(id)'")
+                }
+                value = pose
+            } else if let table = raw.tableValue, let input = self.chartSelectionInputs[id] {
+                guard let selection = input.value(table) else {
+                    throw LuaError(kind: .host, message: "ui.set got an invalid selection for chart '\(id)'")
+                }
+                value = selection
+            } else if let plain = AppletValue(lua: raw) {
+                value = plain
+            } else {
                 throw LuaError(kind: .host, message: "ui.set takes text, a number, true, false or nil")
             }
             self.values[id] = value == .null ? nil : value
@@ -590,6 +648,33 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         case .string(let value): .string(value)
         case .number(let value):
             kinds[id] != .slider && value == value.rounded() && abs(value) < 1e15 ? .integer(Int64(value)) : .number(value)
+        case .chartPose(let azimuth, let inclination):
+            .table(LuaTable(fields: ["azimuth": .number(azimuth), "inclination": .number(inclination)]))
+        case .chartRange(let lower, let upper):
+            .table(LuaTable(fields: ["lower": .number(lower), "upper": .number(upper)]))
+        case .chartBrush(let x, let y, let points):
+            .table(LuaTable(fields: [
+                "x_lower": .number(x.lowerBound), "x_upper": .number(x.upperBound),
+                "y_lower": .number(y.lowerBound), "y_upper": .number(y.upperBound),
+                "points": .table(LuaTable(array: points.map { luaValue($0, for: id) })),
+            ]))
+        case .chartPoints(let points):
+            .table(LuaTable(array: points.map { luaValue($0, for: id) }))
+        case .chartGesture(let fields):
+            .table(LuaTable(fields: fields.mapValues { luaValue($0, for: id) }))
+        case .chartPoint(let mark, let row, let x, let y, let z):
+            .table(LuaTable(fields: [
+                "mark": .string(mark), "row": .integer(Int64(row) + 1),
+                "x": chartCoordinate(x), "y": chartCoordinate(y), "z": z.map(chartCoordinate) ?? .nil,
+            ]))
+        }
+    }
+
+    private func chartCoordinate(_ value: AppletChartValue) -> LuaValue {
+        switch value {
+        case .category(let label): .string(label)
+        case .number(let number): .number(number)
+        case .date(let date): .number(date.timeIntervalSince1970)
         }
     }
 
@@ -635,18 +720,35 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         }
         node.children = try (table.fields["children"]?.tableValue?.array ?? []).map { try Self.node(from: $0, resolveTexture: resolveTexture) }
         if kind.isMark {
-            let names = table.fields["names"]?.tableValue?.array
-            let ys = table.fields["ys"]?.tableValue?.array ?? []
-            for (index, x) in (table.fields["xs"]?.tableValue?.array ?? []).enumerated() where index < ys.count {
-                guard let x = AppletChartValue(lua: x), let y = AppletChartValue(lua: ys[index]) else { continue }
-                let series = names.flatMap { index < $0.count ? $0[index].stringValue : nil }
-                node.points.append(AppletChartPoint(x: x, y: y, series: series))
-            }
+            node.points = (table.fields["points"]?.tableValue?.array ?? []).compactMap(Self.chartPoint)
+        }
+        if let style = table.fields["chart_style"]?.tableValue {
+            node.chartStyle = AppletChartStyleOptions(table: style)
         }
         if kind == .chart {
             node.palette = table.fields["colors"]?.tableValue?.array.compactMap(\.stringValue) ?? []
             node.tints = (table.fields["tints"]?.tableValue?.fields ?? [:]).compactMapValues(\.stringValue)
+            if table.fields["y2_ticks"] != nil || table.fields["y2_grid"] != nil {
+                node.props["y2_type"] = .string("number")
+            }
             try AppletChart.resolve(&node)
+            let axes = node.number("dimension") == 3 ? ["x", "y", "z"] : ["x", "y", "y2"]
+            for name in axes.flatMap({ [$0 + "_ticks", $0 + "_grid"] }) {
+                try AppletChartPresentation.decodeAxis(name, from: table, chart: &node)
+            }
+            var presentation = node.chartPresentation
+            try presentation.decode(table, chart: node) {
+                try Self.node(from: $0, resolveTexture: resolveTexture)
+            }
+            node.chartPresentation = presentation
+            try AppletChartAxisOptions.validate(node)
+            try AppletChartSelection.validate(node)
+            if let table = table.fields["selection_value"]?.tableValue {
+                guard let selection = AppletChartSelection.Input(node)?.value(table) else {
+                    throw AppletChart.Failure(message: "chart '\(node.id)': value must match the chart's selection mode")
+                }
+                node.props["value"] = selection
+            }
         }
         if kind == .canvas {
             if node.handlers.contains("frame") {
@@ -711,11 +813,51 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         case .toggle: return .bool(given?.bool ?? false)
         case .slider, .stepper: return .number(given?.number ?? node.number("min") ?? 0)
         case .picker: return given ?? node.options.first?.value ?? .null
-        case .chart, .table: return node.flag("selectable") ? given ?? .null : nil
+        case .chart: return AppletChartSelection(node).isEnabled ? given ?? .null : nil
+        case .table: return node.flag("selectable") ? given ?? .null : nil
         case .tabs, .sidebar: return given ?? node.tabs.first?.tabKey ?? .null
         case .disclosure: return .bool(given?.bool ?? false)
         default: return nil
         }
+    }
+}
+
+private extension AppletRuntime {
+    nonisolated static func chartPoint(_ value: LuaValue) -> AppletChartPoint? {
+        guard let fields = value.tableValue?.fields else { return nil }
+        func coordinate(_ name: String) -> AppletChartValue? {
+            fields[name].flatMap(AppletChartValue.init(lua:))
+        }
+        func number(_ name: String) -> Double? {
+            switch coordinate(name) {
+            case .number(let value) where value.isFinite: value
+            case .category(let label): Double(label).flatMap { $0.isFinite ? $0 : nil }
+            default: nil
+            }
+        }
+        guard let x = coordinate("x"), let y = coordinate("y") else { return nil }
+        return AppletChartPoint(
+            x: x,
+            y: y,
+            series: fields["series"]?.stringValue,
+            z: coordinate("z"),
+            xStart: coordinate("x_start"),
+            xEnd: coordinate("x_end"),
+            yStart: coordinate("y_start"),
+            yEnd: coordinate("y_end"),
+            zStart: coordinate("z_start"),
+            zEnd: coordinate("z_end"),
+            color: coordinate("color"),
+            size: number("size"),
+            shape: fields["shape"]?.stringValue,
+            innerRadius: number("inner_radius"),
+            outerRadius: number("outer_radius"),
+            tooltip: coordinate("tooltip")?.label,
+            rowKey: fields["key"].flatMap(AppletValue.init(lua:)),
+            ruleAxis: fields["rule_axis"]?.stringValue,
+            accessibilityLabel: coordinate("accessibility_label")?.label,
+            accessibilityValue: coordinate("accessibility_value")?.label
+        )
     }
 }
 

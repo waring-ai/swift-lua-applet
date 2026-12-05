@@ -1,3 +1,4 @@
+import AppKit
 import LuaMetal
 import LuaSandbox
 import MetalKit
@@ -627,5 +628,107 @@ struct LiveCanvasTests {
         await session.send(nil)
         #expect(session.frameRevision != revision)
         #expect(await draw(3) == nil)
+    }
+
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice()?.supportsRaytracing == true))
+    func prismSanctuaryRendersLiveAndRespondsToControls() async throws {
+        let session = try await loadExample(name: "PrismSanctuary")
+        defer { session.stop() }
+
+        let snapshotDir = ProcessInfo.processInfo.environment["PRISM_SANCTUARY_SNAPSHOT_DIR"]
+        let width = snapshotDir != nil ? 960 : 512
+        let height = snapshotDir != nil ? 600 : 320
+        let drawable = try target(width: width, height: height)
+
+        func draw(elapsed: Double, input: LuaValue = .nil) async throws {
+            let error = await session.drawFrame(
+                LiveCanvasFrame(target: drawable, input: input),
+                id: "prism-sanctuary",
+                revision: session.frameRevision,
+                elapsed: elapsed
+            )
+            #expect(error == nil, "\(error ?? "")")
+        }
+
+        func saveSnapshot(_ name: String) throws {
+            guard let dir = snapshotDir else { return }
+            let raw = try pixels(drawable, width: width, height: height)
+            let data = Data(raw)
+            let provider = CGDataProvider(data: data as CFData)!
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+            guard let cgImage = CGImage(
+                width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                bytesPerRow: width * 4, space: colorSpace, bitmapInfo: bitmapInfo,
+                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+            ) else { return }
+            let rep = NSBitmapImageRep(cgImage: cgImage)
+            guard let png = rep.representation(using: .png, properties: [:]) else { return }
+            let url = URL(fileURLWithPath: dir).appending(path: "\(name).png")
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try png.write(to: url)
+        }
+
+        // Opening Atrium Vista at t = 0.0 and evolving to t = 1.2.
+        try await draw(elapsed: 0.0)
+        let firstPixels = try pixels(drawable, width: width, height: height)
+        for step in 1...6 {
+            try await draw(elapsed: Double(step) * 0.2)
+        }
+        let evolvedPixels = try pixels(drawable, width: width, height: height)
+        #expect(evolvedPixels != firstPixels)
+        try saveSnapshot("atrium_vista")
+
+        // Verify non-trivial color variance (not black or uniform).
+        var minLuma = 999
+        var maxLuma = 0
+        for i in stride(from: 0, to: evolvedPixels.count, by: 16) {
+            let luma = Int(evolvedPixels[i]) + Int(evolvedPixels[i + 1]) + Int(evolvedPixels[i + 2])
+            if luma < minLuma { minLuma = luma }
+            if luma > maxLuma { maxLuma = luma }
+        }
+        #expect(maxLuma - minLuma > 250)
+
+        // Tap Drop Wave and switch through all camera presets.
+        await session.send(AppletEvent(elementID: "wave", name: "tap"))
+        for step in 1...4 {
+            try await draw(elapsed: 1.2 + Double(step) * 0.05)
+        }
+
+        await session.send(AppletEvent(elementID: "prism", name: "tap"))
+        try await draw(elapsed: 1.45)
+        let prismPixels = try pixels(drawable, width: width, height: height)
+        #expect(prismPixels != evolvedPixels)
+        try saveSnapshot("crystal_prism")
+
+        await session.send(AppletEvent(elementID: "basin", name: "tap"))
+        try await draw(elapsed: 1.50)
+        let basinPixels = try pixels(drawable, width: width, height: height)
+        #expect(basinPixels != prismPixels)
+        try saveSnapshot("caustic_basin")
+
+        await session.send(AppletEvent(elementID: "waterline", name: "tap"))
+        try await draw(elapsed: 1.55)
+        let waterlinePixels = try pixels(drawable, width: width, height: height)
+        #expect(waterlinePixels != basinPixels)
+        try saveSnapshot("waterline")
+
+        // Return to Atrium Vista, pause with Space, and refine 16 Halton samples.
+        await session.send(AppletEvent(elementID: "vista", name: "tap"))
+        let emptyFlags = LuaValue.table(LuaTable(fields: [:]))
+        let spacePressed = LuaValue.table(LuaTable(fields: ["space": .bool(true)]))
+        let spaceTap = LuaValue.table(LuaTable(fields: [
+            "captured": .bool(true),
+            "x": .number(Double(width) * 0.5), "y": .number(Double(height) * 0.5),
+            "scrollX": .number(0), "scrollY": .number(0),
+            "shift": .bool(false), "control": .bool(false), "option": .bool(false), "command": .bool(false),
+            "buttons": .table(LuaTable(fields: ["down": emptyFlags, "pressed": emptyFlags, "released": emptyFlags])),
+            "keys": .table(LuaTable(fields: ["down": spacePressed, "pressed": spacePressed, "released": emptyFlags])),
+        ]))
+        try await draw(elapsed: 1.60, input: spaceTap)
+        for _ in 0..<15 {
+            try await draw(elapsed: 1.65)
+        }
+        try saveSnapshot("atrium_refined")
     }
 }
