@@ -1,2 +1,4 @@
 .build/
 .swiftpm/
+Tests/.DS_Store
+.DS_Store
