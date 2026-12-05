@@ -22,6 +22,7 @@
 enum { ProceduralFunctionIndex = 1 };
 enum { SlotCount = 8, MaxBytes = 4096, PassVertexLimit = 262144, ResourceBudget = 32 << 20 };
 enum { MaxPendingCommands = 16 };
+enum { FramePassLimit = 16 };
 
 typedef struct {
     CFTypeRef object;
@@ -67,6 +68,9 @@ BufferStorage *newBufferStorage(lua_State *L, int contextIndex, size_t count);
 void retainBuffer(BufferStorage *storage, id<MTLBuffer> buffer);
 int makeIndirectDraw(lua_State *L);
 int updateIndirectDraw(lua_State *L);
+typedef enum { IndirectDrawCount, IndirectGroupCount } IndirectCountKind;
+NSString *encodeIndirectCount(Context *context, id<MTLCommandBuffer> command, IndirectCountKind kind,
+                              id<MTLBuffer> counts, uint32_t countIndex, uint32_t maximum, id<MTLBuffer> arguments);
 void *newHandleWithValues(lua_State *L, const char *type, size_t size, int values);
 void *newHandle(lua_State *L, const char *type, size_t size);
 id<MTLCommandQueue> queueFor(Context *context);
@@ -107,5 +111,6 @@ int makeComputePipeline(lua_State *L);
 int compute(lua_State *L);
 int compute2D(lua_State *L);
 int compute3D(lua_State *L);
+int computeIndirect(lua_State *L);
 id<MTLHeap> checkMetalHeap(lua_State *L, int index, Context *context);
 #pragma GCC visibility pop

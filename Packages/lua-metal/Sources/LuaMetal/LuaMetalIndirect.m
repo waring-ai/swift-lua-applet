@@ -23,12 +23,15 @@ int makeIndirectDraw(lua_State *L) {
     return 1;
 }
 
-// Only the native kernel can write the argument buffer. Lua supplies a count, never an address or vertex range.
+// Only this native kernel writes the bounded count into Metal argument storage.
 static id<MTLComputePipelineState> countPipeline(Context *context, NSError **error) {
     if (!context->indirectCountPipeline) {
         NSString *source = @"#include <metal_stdlib>\nusing namespace metal;\n"
             "kernel void boundCount(device const uint* counts [[buffer(0)]], device uint* args [[buffer(1)]],"
-            "constant uint2& limits [[buffer(2)]]) { args[1] = min(counts[limits.x], limits.y); }";
+            "constant uint4& limits [[buffer(2)]]) {"
+            "uint count = min(counts[limits.x], limits.y);"
+            "if (limits.z) { args[0] = count; args[1] = 1; args[2] = 1; }"
+            "else { args[1] = count; } }";
         _Static_assert(offsetof(MTLDrawPrimitivesIndirectArguments, instanceCount) == sizeof(uint32_t), "instanceCount offset");
         id<MTLDevice> device = queueFor(context).device;
         id<MTLLibrary> library = [device newLibraryWithSource:source options:nil error:error];
@@ -38,6 +41,27 @@ static id<MTLComputePipelineState> countPipeline(Context *context, NSError **err
         if (pipeline) context->indirectCountPipeline = CFRetain((__bridge CFTypeRef)pipeline);
     }
     return (__bridge id<MTLComputePipelineState>)context->indirectCountPipeline;
+}
+
+NSString *encodeIndirectCount(Context *context, id<MTLCommandBuffer> command, IndirectCountKind kind,
+                              id<MTLBuffer> counts, uint32_t countIndex, uint32_t maximum, id<MTLBuffer> arguments) {
+    _Static_assert(offsetof(MTLDispatchThreadgroupsIndirectArguments, threadgroupsPerGrid) == 0 &&
+                   sizeof(MTLDispatchThreadgroupsIndirectArguments) == 3 * sizeof(uint32_t),
+                   "indirect dispatch argument layout");
+    NSError *error = nil;
+    id<MTLComputePipelineState> state = countPipeline(context, &error);
+    if (!state) return error.localizedDescription ?: @"Unable to compile indirect count kernel";
+    // The following draw or dispatch consumes the tracked argument buffer after this encoder ends.
+    id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+    if (!encoder) return @"Unable to encode indirect count";
+    uint32_t limits[] = {countIndex, maximum, kind == IndirectGroupCount, 0};
+    [encoder setComputePipelineState:state];
+    [encoder setBuffer:counts offset:0 atIndex:0];
+    [encoder setBuffer:arguments offset:0 atIndex:1];
+    [encoder setBytes:limits length:sizeof(limits) atIndex:2];
+    [encoder dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+    [encoder endEncoding];
+    return nil;
 }
 
 int updateIndirectDraw(lua_State *L) {
@@ -69,26 +93,16 @@ int updateIndirectDraw(lua_State *L) {
 
     char failure[1024] = {0};
     @autoreleasepool {
-        NSError *error = nil;
-        id<MTLComputePipelineState> state = countPipeline(context, &error);
         id<MTLCommandBuffer> command = live ? context->frameCommand : [queueFor(context) commandBuffer];
-        id<MTLComputeCommandEncoder> encoder = state ? [command computeCommandEncoder] : nil;
-        if (!encoder) strlcpy(failure, error.localizedDescription.UTF8String ?: "Unable to encode indirect count", sizeof(failure));
+        NSString *error = encodeIndirectCount(context, command, IndirectDrawCount, counts, (uint32_t)(offset / 4),
+            (uint32_t)draw->maximumInstances, (__bridge id<MTLBuffer>)arguments->handle.object);
+        if (error) strlcpy(failure, error.UTF8String, sizeof(failure));
+        else if (live) context->frameFailed = NO;
         else {
-            uint32_t limits[] = {(uint32_t)(offset / 4), (uint32_t)draw->maximumInstances};
-            [encoder setComputePipelineState:state];
-            [encoder setBuffer:counts offset:0 atIndex:0];
-            [encoder setBuffer:(__bridge id<MTLBuffer>)arguments->handle.object offset:0 atIndex:1];
-            [encoder setBytes:limits length:sizeof(limits) atIndex:2];
-            [encoder dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
-            [encoder endEncoding];
-            if (live) context->frameFailed = NO;
-            else {
-                [command commit];
-                [command waitUntilCompleted];
-                if (command.status != MTLCommandBufferStatusCompleted)
-                    strlcpy(failure, command.error.localizedDescription.UTF8String ?: "Metal indirect count failed", sizeof(failure));
-            }
+            [command commit];
+            [command waitUntilCompleted];
+            if (command.status != MTLCommandBufferStatusCompleted)
+                strlcpy(failure, command.error.localizedDescription.UTF8String ?: "Metal indirect count failed", sizeof(failure));
         }
     }
     return failure[0] ? luaL_error(L, "%s", failure) : 0;

@@ -49,18 +49,32 @@ SphereHit sphereHit(float3 o [[origin]], float3 d [[direction]],
 }
 
 struct View {
-    uint4 frame; // Width, height, lighting flags, and the sample count in saved history.
+    uint4 frame; // Width, height, lighting and sampling flags, and the committed round.
     float4 eye;
     float4 target;
 };
 
+constant uint tileWidth = 16;
+constant uint tileHeight = 4;
+constant uint pathsPerVisit = 8;
+constant uint warmup = 17;
+constant uint sampleLimit = 512;
+constant float errorScale = 1000000.0; // Fixed-point units for summing tile error with atomics.
+
+struct PixelStats {
+    float4 mean; // RGB running mean and the per-pixel sample count.
+    float4 m2;   // Sum of squared RGB deviations from the running mean.
+};
+
 // Compare the same camera values used by trace. A discarded command cannot advance history.
 kernel void beginSample(constant View& view [[buffer(0)]], device View& previous [[buffer(1)]],
+                        device uint& activeCount [[buffer(2)]],
                         texture2d<float,access::write> ordinal [[texture(0)]]) {
     bool stationary = all(previous.frame.xyz == view.frame.xyz) &&
                       all(previous.eye == view.eye) && all(previous.target == view.target);
     uint completed = stationary ? previous.frame.w : 0;
-    uint n = min(completed + 1, 512u);
+    uint n = min(completed + 1, sampleLimit);
+    activeCount = 0;
     previous = view;
     previous.frame.w = n;
     ordinal.write(float4(completed == n ? 0.0 : float(n)),uint2(0));
@@ -79,12 +93,8 @@ float3 diffuseDirection(float3 n, thread uint& rng) {
 }
 
 using HitTable = intersection_function_table<triangle_data,instancing>;
-kernel void trace(instance_acceleration_structure scene [[buffer(0)]], HitTable table [[buffer(1)]],
-                  constant View& camera [[buffer(2)]], texture2d<float,access::read> ordinal [[texture(0)]],
-                  texture2d<float,access::read> history [[texture(1)]], texture2d<float,access::write> next [[texture(2)]],
-                  uint2 p [[thread_position_in_grid]]) {
-    uint n = uint(ordinal.read(uint2(0)).r);
-    if (n == 0) return; // Both images already contain the final mean.
+float3 pathRadiance(instance_acceleration_structure scene, HitTable table,
+                    constant View& camera, uint2 p, uint n) {
     uint4 view = camera.frame;
     uint rng = (1u+p.x+view.x*p.y) ^ (n*0x9e3779b9u);
     float jx = random01(rng);
@@ -139,6 +149,16 @@ kernel void trace(instance_acceleration_structure scene [[buffer(0)]], HitTable 
         dir = diffuseDirection(normal,rng);
         specular = false;
     }
+    return radiance;
+}
+
+kernel void trace(instance_acceleration_structure scene [[buffer(0)]], HitTable table [[buffer(1)]],
+                  constant View& camera [[buffer(2)]], texture2d<float,access::read> ordinal [[texture(0)]],
+                  texture2d<float,access::read> history [[texture(1)]], texture2d<float,access::write> next [[texture(2)]],
+                  uint2 p [[thread_position_in_grid]]) {
+    uint n = uint(ordinal.read(uint2(0)).r);
+    if (n == 0) return; // Both images already contain the final mean.
+    float3 radiance = pathRadiance(scene,table,camera,p,n);
     float3 mean = n==1 ? radiance : mix(history.read(p).rgb,radiance,1.0/float(n));
     next.write(float4(mean,1),p);
 }
@@ -147,6 +167,85 @@ kernel void saveMean(texture2d<half,access::read> next [[texture(0)]],
                      texture2d<half,access::read> ordinal [[texture(2)]], uint2 p [[thread_position_in_grid]]) {
     if (ordinal.read(uint2(0)).r == 0) return;
     history.write(next.read(p),p);
+}
+
+kernel void selectTiles(device atomic_uint* activeCount [[buffer(0)]],
+                        device uint* activeTiles [[buffer(1)]], device uint* tileError [[buffer(2)]],
+                        constant View& camera [[buffer(3)]],
+                        texture2d<float,access::read> ordinal [[texture(0)]],
+                        uint tile [[thread_position_in_grid]], uint simdLane [[thread_index_in_simdgroup]]) {
+    uint round = uint(ordinal.read(uint2(0)).r);
+    if (round == 0) return;
+    // Keep sampling through warmup even when a tile has only observed identical paths.
+    bool selected = true;
+    uint earlierPaths = round == 1 ? 0 : 1+pathsPerVisit*(round-2);
+    if (earlierPaths >= warmup) {
+        uint tilesWide = (camera.frame.x + tileWidth - 1)/tileWidth;
+        uint2 origin = uint2(tileWidth,tileHeight)*uint2(tile % tilesWide,tile / tilesWide);
+        uint2 size = min(camera.frame.xy-origin,uint2(tileWidth,tileHeight));
+        float errorSquared = float(tileError[tile])/(errorScale*float(size.x*size.y));
+        // Tighten the error target over time. Stagger probes so settled tiles can
+        // detect rare paths without forcing a full-frame dispatch.
+        float targetSquared = 0.034*0.034*float(warmup)/float(earlierPaths+pathsPerVisit);
+        bool probe = (round+tile) % 32 == 0 && round <= 129;
+        selected = probe || errorSquared > targetSquared;
+    }
+    uint count = simd_sum(uint(selected));
+    uint offset = simd_prefix_exclusive_sum(uint(selected));
+    uint base = 0;
+    if (simdLane == 0 && count != 0)
+        base = atomic_fetch_add_explicit(activeCount,count,memory_order_relaxed);
+    base = simd_broadcast_first(base);
+    if (selected) {
+        tileError[tile] = 0;
+        activeTiles[base+offset] = tile;
+    }
+}
+
+kernel void traceTiles(instance_acceleration_structure scene [[buffer(0)]], HitTable table [[buffer(1)]],
+                       constant View& camera [[buffer(2)]], const device uint* activeTiles [[buffer(3)]],
+                       device PixelStats* stats [[buffer(4)]], device atomic_uint* tileError [[buffer(5)]],
+                       texture2d<float,access::read> ordinal [[texture(0)]],
+                       uint group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]],
+                       uint simdLane [[thread_index_in_simdgroup]]) {
+    uint tile = activeTiles[group];
+    uint tilesWide = (camera.frame.x + tileWidth - 1)/tileWidth;
+    uint2 p = uint2(tileWidth,tileHeight)*uint2(tile % tilesWide,tile / tilesWide) + uint2(lane % tileWidth,lane / tileWidth);
+    uint round = uint(ordinal.read(uint2(0)).r);
+    float errorSquared = 0;
+    if (all(p < camera.frame.xy)) {
+        uint index = p.y*camera.frame.x+p.x;
+        PixelStats pixel = {float4(0),float4(0)};
+        if (round > 1) pixel = stats[index];
+        uint n = uint(pixel.mean.w);
+        uint end = min(n+(round == 1 ? 1u : pathsPerVisit),sampleLimit);
+        while (n < end) {
+            float3 radiance = pathRadiance(scene,table,camera,p,++n);
+            float3 delta = radiance-pixel.mean.rgb;
+            pixel.mean = float4(pixel.mean.rgb+delta/float(n),float(n));
+            pixel.m2.rgb += delta*(radiance-pixel.mean.rgb);
+        }
+        stats[index] = pixel;
+
+        if (n >= warmup && n < sampleLimit) {
+            // Propagate the RGB standard error through the display's tone map.
+            float3 mean = max(pixel.mean.rgb,0.01);
+            float3 derivative = (1.0/2.2)*pow(mean,float3(1.0/2.2-1))*pow(1+mean,float3(-1.0/2.2-1));
+            float3 channelErrors = max(pixel.m2.rgb,0.0)*derivative*derivative/(float(n)*float(n-1));
+            errorSquared = min(1.0,max(channelErrors.r,max(channelErrors.g,channelErrors.b)));
+        }
+    }
+    float total = simd_sum(errorSquared);
+    if (simdLane == 0)
+        atomic_fetch_add_explicit(tileError+tile,uint(total*errorScale+0.5),memory_order_relaxed);
+}
+
+kernel void resolveTiles(const device PixelStats* stats [[buffer(0)]], constant View& camera [[buffer(1)]],
+                         texture2d<float,access::write> history [[texture(0)]],
+                         texture2d<float,access::read> ordinal [[texture(1)]],
+                         uint2 p [[thread_position_in_grid]]) {
+    if (ordinal.read(uint2(0)).r == 0) return;
+    history.write(float4(stats[p.y*camera.frame.x+p.x].mean.rgb,1),p);
 }
 
 struct Vertex { float4 position [[position]]; float2 uv; };
@@ -167,14 +266,28 @@ fragment float4 display(Vertex v [[stage_in]], texture2d<float> image [[texture(
 local beginSample = metal.makeComputePipelineState(source,"beginSample")
 local trace = metal.makeComputePipelineState(source,"trace","sphereHit")
 local saveMean = metal.makeComputePipelineState(source,"saveMean")
+local selectTiles = metal.makeComputePipelineState(source,"selectTiles")
+local traceTiles = metal.makeComputePipelineState(source,"traceTiles","sphereHit")
+local resolveTiles = metal.makeComputePipelineState(source,"resolveTiles")
 local display = metal.makeRenderPipelineState(source,"fullscreen","display")
--- A fixed pair keeps submitted history alive if a resized frame is discarded.
+-- Fixed allocations keep submitted history alive if a resized frame is discarded.
 local limit = 320
 local function hdr(w,h)
     return metal.makeComputeTexture(w,h,"rgba16Float",string.rep("\0",w*h*8))
 end
 local history,nextMean,ordinal = hdr(limit,limit),hdr(limit,limit),hdr(1,1)
-local previous = metal.makeComputeBuffer(string.rep("\0",48))
+local function buffer(bytes)
+    return metal.makeComputeBuffer(string.rep("\0",bytes))
+end
+local previous = buffer(48)
+local tileWidth,tileHeight = 16,4
+local tileLanes = tileWidth*tileHeight
+local maxTiles = ((limit+tileWidth-1)//tileWidth)*((limit+tileHeight-1)//tileHeight)
+local maxLanes = maxTiles*tileLanes
+-- Lua Metal validates one record per possible indirect lane, including the tile tables.
+local stats = buffer(maxLanes*32)
+local activeTiles,tileError = buffer(maxLanes*4),buffer(maxLanes*4)
+local activeCount = buffer(maxTiles*4)
 local options = 4 -- camera preset, light, and indirect-lighting bits
 
 local function presetCamera(settings)
@@ -228,17 +341,26 @@ local function navigate(frame)
     camera.z = clamp(camera.z - sy*right - cy*sp*up,-0.8,0.8)
 end
 
-local function sample(width,height,settings,pose)
+local function sample(width,height,settings,pose,adaptive)
+    adaptive = adaptive ~= false
     pose = pose or presetCamera(settings)
     local scale = math.min(1,limit/math.max(width,height))
     local w,h = math.max(1,math.floor(width*scale)),math.max(1,math.floor(height*scale))
     local horizontal = pose.distance*math.cos(pose.pitch)
-    local view = string.pack("<I4I4I4I4ffffffff",w,h,settings & 6,0,
+    local view = string.pack("<I4I4I4I4ffffffff",w,h,(settings & 6) | (adaptive and 8 or 0),0,
         pose.x + horizontal*math.sin(pose.yaw),pose.y + pose.distance*math.sin(pose.pitch),
         pose.z + horizontal*math.cos(pose.yaw),0, pose.x,pose.y,pose.z,0)
-    metal.compute(beginSample,1,{[0]=view,[1]=previous},{[0]=ordinal})
-    metal.compute2D(trace,w,h,{[0]=scene,[2]=view},{[0]=ordinal,[1]=history,[2]=nextMean})
-    metal.compute2D(saveMean,w,h,{},{[0]=nextMean,[1]=history,[2]=ordinal})
+    metal.compute(beginSample,1,{[0]=view,[1]=previous,[2]=activeCount},{[0]=ordinal})
+    if adaptive then
+        local groups = ((w+tileWidth-1)//tileWidth)*((h+tileHeight-1)//tileHeight)
+        metal.compute(selectTiles,groups,{[0]=activeCount,[1]=activeTiles,[2]=tileError,[3]=view},{[0]=ordinal})
+        metal.computeIndirect(traceTiles,activeCount,groups,tileLanes,
+            {[0]=scene,[2]=view,[3]=activeTiles,[4]=stats,[5]=tileError},{[0]=ordinal})
+        metal.compute2D(resolveTiles,w,h,{[0]=stats,[1]=view},{[0]=history,[1]=ordinal})
+    else
+        metal.compute2D(trace,w,h,{[0]=scene,[2]=view},{[0]=ordinal,[1]=history,[2]=nextMean})
+        metal.compute2D(saveMean,w,h,{},{[0]=nextMean,[1]=history,[2]=ordinal})
+    end
     return function(encoder)
         encoder:setFragmentTexture(0,history)
         encoder:setFragmentBytes(0,string.pack("<ff",w,h))

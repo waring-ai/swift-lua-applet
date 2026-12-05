@@ -1258,7 +1258,7 @@ void pinFrameResources(lua_State *L, Context *context) {
 
 void checkFramePass(lua_State *L, Context *context) {
     if (context->frameFailed || context->presented) luaL_error(L, "Metal frame has already ended");
-    if (context->framePasses >= 16) luaL_error(L, "Metal frame pass limit reached");
+    if (context->framePasses >= FramePassLimit) luaL_error(L, "Metal frame pass limit reached");
 }
 
 // Consecutive stack slots hold the exact destination handles, even if Lua mutates the caller's table.
@@ -1584,7 +1584,7 @@ int luaopen_metal(lua_State *L) {
         {"supportsMeshShaders", supportsMesh}, {"makeMeshPipelineState", makeMeshPipeline},
         {"makeIndirectDraw", makeIndirectDraw}, {"updateIndirectDraw", updateIndirectDraw},
         {"makeTextureDescriptor", makeTextureDescriptor}, {"makeTextureView", makeTextureView},
-        {"generateMipmaps", generateMipmaps}, {"compute3D", compute3D},
+        {"generateMipmaps", generateMipmaps}, {"compute3D", compute3D}, {"computeIndirect", computeIndirect},
         {"compute2D", compute2D}, {"makeComputeTexture", makeComputeTexture},
         {"makeComputePipelineState", makeComputePipeline}, {"compute", compute}, {"makeComputeBuffer", makeComputeBuffer},
         {"makeBuffer", makeBuffer}, {"makeRenderPipelineState", makeRenderPipeline}, {"makeTexture", makeTexture},

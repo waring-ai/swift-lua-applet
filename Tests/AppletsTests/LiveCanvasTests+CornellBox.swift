@@ -18,6 +18,11 @@ extension LiveCanvasTests {
     }
 
     @Test(.enabled(if: MTLCreateSystemDefaultDevice()?.supportsRaytracing == true))
+    func cornellAdaptiveTilesConvergeAndReactivateAfterNavigation() throws {
+        try cornellReference().call("cornellAdaptiveCoverage")
+    }
+
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice()?.supportsRaytracing == true))
     func cornellCanvasConvergesAndControlsRestartSampling() async throws {
         let session = try await loadExample(name: "CornellBox")
         defer { session.stop() }

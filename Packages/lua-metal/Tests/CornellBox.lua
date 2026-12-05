@@ -17,7 +17,7 @@ if standalone then
     local file = assert(io.open(path))
     local code = file:read("*a")
     file:close()
-    display,sample = assert(load(code.."\nreturn display,sample"))()
+    display,sample,activeCount = assert(load(code.."\nreturn display,sample,activeCount"))()
 end
 
 function cornellFrame(size,settings)
@@ -34,7 +34,41 @@ function cornellHex(size,settings,count)
     return (pixels(size,settings,count):gsub(".",function(c) return string.format("%02x",c:byte()) end))
 end
 
+function cornellAdaptiveCoverage()
+    local probe = metal.makeComputePipelineState([=[
+        #include <metal_stdlib>
+        using namespace metal;
+        kernel void report(const device uint& count [[buffer(0)]], texture2d<float,access::write> t [[texture(0)]]) {
+            t.write(float4(0, (count >> 8) & 255, count & 255, 255)/255.0, uint2(0));
+        }
+    ]=], "report")
+    local result = metal.makeComputeTexture(1,1,"bgra8Unorm",string.rep("\0",4))
+    local function active()
+        metal.compute(probe,1,{[0]=activeCount},{[0]=result})
+        return string.unpack("<I2",result:readPixels())
+    end
+    -- Exercise partial tiles at both edges and verify the full image after a reset.
+    local w,h = 65,47
+    local function image(settings,adaptive)
+        return metal.render(display,w,h,sample(w,h,settings,nil,adaptive)):readPixels()
+    end
+    local uniform = image(4,false)
+    assert(image(4,true) == uniform,"adaptive reset must trace every pixel including edge tiles")
+    local full = active()
+    assert(full > 1)
+    local reduced = false
+    for i=2,144 do
+        sample(w,h,4)
+        if i%4 == 0 and active() < full then reduced = true; break end
+    end
+    assert(reduced,"steady views must eventually dispatch fewer tile groups")
+    local moved = image(5,true)
+    assert(active() == full,"changing camera must reactivate every tile")
+    assert(moved == image(5,false),"reactivated tiles must discard their earlier samples")
+end
+
 if standalone then
+    cornellAdaptiveCoverage()
     local size = 48
     local first = pixels(size,4,1)
     local sixtyFour = pixels(size,4,63)
@@ -48,7 +82,7 @@ if standalone then
         return math.sqrt(total/(size*size*3))
     end
     local early,late = meanError(first),meanError(sixtyFour)
-    assert(late < early*0.5,string.format("RMSE at 1 and 64 samples: %.3f, %.3f",early,late))
+    assert(late < early*0.5,string.format("RMSE after 1 and 64 frames: %.3f, %.3f",early,late))
 
     -- Interior white floor patch between the red wall and the front of the block.
     local function patch(image)

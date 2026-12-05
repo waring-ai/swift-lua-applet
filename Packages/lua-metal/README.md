@@ -231,6 +231,18 @@ For a buffer binding, supply at least one complete MSL record per dispatched thr
 
 Call `metal.compute` between passes. In a live frame it consumes one pass and runs in submission order on the same command buffer as presentation. If the host discards the frame before submission, its kernels never update the buffers. Outside a live frame the call waits for completion, so standalone Lua can use the same kernel followed by `metal.render`.
 
+### GPU-driven compute dispatch
+
+`metal.computeIndirect(pipeline, countBuffer, maxGroups, threadsPerGroup, buffers[, textures[, byteOffset]])` lets a producer kernel choose how many one-dimensional threadgroups a consumer kernel runs. Store an unsigned 32-bit group count in a compute buffer. The optional byte offset defaults to zero and must be a multiple of four.
+
+```lua
+-- The producer writes its selected group count to counts[0].
+metal.compute(selectGroups, candidateCount, {[0] = candidates, [1] = counts})
+metal.computeIndirect(processGroups, counts, capacity, 64, {[0] = output})
+```
+
+The GPU clamps the count to `maxGroups`. Zero skips the consumer's work. Both declared sizes must be positive, and their product must fit the 262144-thread limit. Allocate buffer bindings for that maximum thread count and writable textures for the maximum one-dimensional grid. A kernel can use `threadgroup_position_in_grid` to identify its group and `thread_index_in_threadgroup` for its lane. The argument preparation and consumer together use two of the sixteen passes in a live frame or Lua-owned command. The producer counts separately.
+
 ### Volumes and threadgroup memory
 
 Use `metal.compute3D(pipeline, width, height, depth, buffers[, textures[, options]])` with MSL `uint3 p [[thread_position_in_grid]]`. The 262144-thread limit and reflected buffer size checks apply to the product of all three extents.
@@ -381,7 +393,7 @@ local rates = {[0] = string.pack("<ff", 0.029, 0.057)}
 metal.compute2D(kernel, width, height, rates, {[0] = field, [1] = scratch})
 ```
 
-`metal.compute2D(pipeline, width, height, buffers, textures)` runs one thread per grid point. Use `uint2 p [[thread_position_in_grid]]` in the kernel. Both dimensions must be positive, with at most 262144 threads in total. The existing per-thread buffer length check uses the total grid size. Each dispatch uses one pass regardless of dimensions.
+`metal.compute2D(pipeline, width, height, buffers, textures)` runs one thread per grid point. Use `uint2 p [[thread_position_in_grid]]` in the kernel. Both dimensions must be positive, with at most 262144 threads in total. The existing per-thread buffer length check uses the total grid size. Each direct dispatch uses one pass regardless of dimensions.
 
 The two tables use independent zero-based slots 0–7 for MSL `[[buffer(n)]]` and `[[texture(n)]]`. Supply an empty buffer table for a texture-only kernel. The texture table is optional for buffer-only kernels and is also accepted as the fourth argument to 1D `metal.compute`. Bind every active slot. Match each texture’s shape and access qualifier in MSL. The supported element types are `float` and `half`; cube bindings are read-only. Each output must be writable, cover the dispatch grid, and be distinct from every other texture binding. Inputs may be uploaded, rendered, or compute textures. The kernel chooses valid read coordinates for each input.
 
@@ -395,11 +407,13 @@ The two tables use independent zero-based slots 0–7 for MSL `[[buffer(n)]]` an
 
 Render shaders can sample all three formats. BGRA compute textures also support render-target use. All formats share the texture budget.
 
-[Cornell Box](Examples/CornellBox.lua) accumulates one light path per pixel per submitted frame, up to 512 samples at a maximum of 320 pixels on the longest side. Its ceiling light casts soft shadows. Diffuse surfaces scatter light onto neighboring walls and the polished sphere reflects the room. The running average stays in linear HDR until the display shader tone-maps it. Moving the camera or light, toggling indirect lighting, or changing the tracing dimensions starts at sample one. A discarded live frame preserves the previous image and sample count.
+[Cornell Box](Examples/CornellBox.lua) traces the whole image after a camera change, then uses GPU-selected 16 × 4 tiles to concentrate paths where the estimated image noise is highest. After the first frame, a selected tile receives up to eight paths per pixel per visit. Each pixel has its own running mean and sample count, capped at 512, and the longest side is at most 320 pixels. Its ceiling light casts soft shadows. Diffuse surfaces scatter light onto neighboring walls and the polished sphere reflects the room. The running average stays in linear HDR until the display shader tone-maps it. Moving the camera or light, toggling indirect lighting, or changing the tracing dimensions starts at sample one. A discarded live frame preserves the previous image and sample count.
 
 Click the canvas, then drag to orbit, scroll to zoom, or use the arrow keys to pan. Escape releases control. Taking or releasing control preserves the sample history while the camera is stationary. The camera preset button still switches between the two starting views.
 
-Run `lua Tests/CornellBox.lua` with the stock module to check convergence, color bleed and resets. An optional output path receives the 48 × 48 BGRA image at sample 64. Set `LUA_METAL_CORNELL_REFERENCE` to that file when running the Swift tests on the same GPU to compare it byte for byte with the live canvas.
+Run `lua Tests/IndirectCompute.lua` with the stock module to check group counts and bounds. Run `lua Tests/CornellBox.lua` to check tile retirement, edge coverage, convergence, color bleed and resets. An optional output path receives the 48 × 48 BGRA image after 64 submitted frames. Set `LUA_METAL_CORNELL_REFERENCE` to that file when running the Swift tests on the same GPU to compare it byte for byte with the live canvas.
+
+From the repository root, run `LUA_METAL_CORNELL_BENCHMARK=1 swift test --filter cornellGPUTimeToImageQuality` with an idle GPU and Metal validation disabled. The benchmark compares adaptive sampling with uniform full-frame tracing at 192 × 192. It sums Metal command-buffer GPU time, including presentation, and checks tone-mapped RGB error after every submitted frame against an independently seeded 512-sample uniform reference. It reports three trials at each quality threshold. Image readback is outside the timed commands.
 
 ## Partial buffer updates
 
@@ -475,7 +489,7 @@ The view requests 30 frames per second and skips ticks while its previous frame 
 
 For mouse and keyboard controls, set `interactive = true` on the live canvas and read `frame.input` inside its callback. Click to focus the canvas and press Escape to return control to the host. For example, `input.buttons.down.left` follows a drag at `input.x, input.y` in drawable pixels from the top left. Use `input.keys.down.left` for a held left arrow and `input.keys.pressed.space` for a spacebar tap. The host clears held controls when capture ends. The gallery example also uses Shift and scrolling. [Pointer Playground](Gallery/Metal/PointerPlayground.lua)
 
-Each frame allows 16 passes, including one per compute dispatch, region upload, and presentation. Lua-created textures have the limits below. The host supplies the final drawable at its actual pixel size. Native hosts can use `lm_begin_frame`, `lm_end_frame` and `lm_release_frame`; their lifetime and threading contract is in the [public header](Sources/LuaMetal/include/LuaMetal.h).
+Each frame allows 16 passes. A direct compute dispatch, region upload, or presentation uses one pass. An indirect compute dispatch uses two. Lua-created textures have the limits below. The host supplies the final drawable at its actual pixel size. Native hosts can use `lm_begin_frame`, `lm_end_frame` and `lm_release_frame`; their lifetime and threading contract is in the [public header](Sources/LuaMetal/include/LuaMetal.h).
 
 ## Encoder methods
 
