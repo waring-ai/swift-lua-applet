@@ -48,12 +48,21 @@ SphereHit sphereHit(float3 o [[origin]], float3 d [[direction]],
     return {t >= nearT && t <= farT,t};
 }
 
-// All history state advances on the command queue, even when frames overlap.
-kernel void beginSample(constant uint4& view [[buffer(0)]], device uint4& previous [[buffer(1)]],
+struct View {
+    uint4 frame; // Width, height, lighting flags, and the sample count in saved history.
+    float4 eye;
+    float4 target;
+};
+
+// Compare the same camera values used by trace. A discarded command cannot advance history.
+kernel void beginSample(constant View& view [[buffer(0)]], device View& previous [[buffer(1)]],
                         texture2d<float,access::write> ordinal [[texture(0)]]) {
-    uint completed = all(previous.xyz == view.xyz) ? previous.w : 0;
+    bool stationary = all(previous.frame.xyz == view.frame.xyz) &&
+                      all(previous.eye == view.eye) && all(previous.target == view.target);
+    uint completed = stationary ? previous.frame.w : 0;
     uint n = min(completed + 1, 512u);
-    previous = uint4(view.xyz,n);
+    previous = view;
+    previous.frame.w = n;
     ordinal.write(float4(completed == n ? 0.0 : float(n)),uint2(0));
 }
 
@@ -71,17 +80,18 @@ float3 diffuseDirection(float3 n, thread uint& rng) {
 
 using HitTable = intersection_function_table<triangle_data,instancing>;
 kernel void trace(instance_acceleration_structure scene [[buffer(0)]], HitTable table [[buffer(1)]],
-                  constant uint4& view [[buffer(2)]], texture2d<float,access::read> ordinal [[texture(0)]],
+                  constant View& camera [[buffer(2)]], texture2d<float,access::read> ordinal [[texture(0)]],
                   texture2d<float,access::read> history [[texture(1)]], texture2d<float,access::write> next [[texture(2)]],
                   uint2 p [[thread_position_in_grid]]) {
     uint n = uint(ordinal.read(uint2(0)).r);
     if (n == 0) return; // Both images already contain the final mean.
+    uint4 view = camera.frame;
     uint rng = (1u+p.x+view.x*p.y) ^ (n*0x9e3779b9u);
     float jx = random01(rng);
     float jy = random01(rng);
     float2 uv = ((float2(p)+float2(jx,jy))/float2(view.xy)*2-1)*float2(float(view.x)/view.y,-1);
-    float3 eye = float3((view.z & 1u) ? 0.62 : 0,0.08,3.55);
-    float3 forward = normalize(float3(0,-0.10,0)-eye);
+    float3 eye = camera.eye.xyz;
+    float3 forward = normalize(camera.target.xyz-eye);
     float3 right = normalize(cross(forward,float3(0,1,0)));
     float3 dir = normalize(forward+0.38*(uv.x*right+uv.y*cross(right,forward)));
     float3 origin = eye, throughput = 1, radiance = 0;
@@ -164,13 +174,68 @@ local function hdr(w,h)
     return metal.makeComputeTexture(w,h,"rgba16Float",string.rep("\0",w*h*8))
 end
 local history,nextMean,ordinal = hdr(limit,limit),hdr(limit,limit),hdr(1,1)
-local previous = metal.makeComputeBuffer(string.rep("\0",16))
-local options = 4 -- camera, light, and indirect-lighting bits
+local previous = metal.makeComputeBuffer(string.rep("\0",48))
+local options = 4 -- camera preset, light, and indirect-lighting bits
 
-local function sample(width,height,settings)
+local function presetCamera(settings)
+    local x = (settings & 1) == 1 and 0.62 or 0
+    local horizontal = math.sqrt(x*x + 3.55^2)
+    return {
+        yaw = math.atan(x,3.55), pitch = math.atan(0.18,horizontal),
+        distance = math.sqrt(horizontal^2 + 0.18^2), x = 0, y = -0.10, z = 0
+    }
+end
+
+local function clamp(value,low,high)
+    return math.max(low,math.min(high,value))
+end
+
+local camera = presetCamera(options)
+local dragX,dragY,dragWidth,dragHeight,lastTime
+
+local function navigate(frame)
+    local input = frame.input
+    if not input or not input.captured then
+        dragX,lastTime = nil,nil
+        return
+    end
+
+    local dt = lastTime and clamp(frame.elapsed-lastTime,0,0.1) or 1/30
+    lastTime = frame.elapsed
+    if input.buttons.down.left then
+        -- Start each drag at the pointer, including after recapture or a resize.
+        if dragX and not input.buttons.pressed.left and dragWidth == frame.width and dragHeight == frame.height then
+            local sensitivity = 2/frame.height
+            camera.yaw = clamp(camera.yaw-(input.x-dragX)*sensitivity,-0.65,0.65)
+            camera.pitch = clamp(camera.pitch+(input.y-dragY)*sensitivity,-0.45,0.45)
+        end
+        dragX,dragY,dragWidth,dragHeight = input.x,input.y,frame.width,frame.height
+    else
+        dragX = nil
+    end
+    camera.distance = clamp(camera.distance*math.exp(-0.025*input.scrollY),2.2,5.5)
+
+    local function step(key)
+        if input.keys.down[key] then return dt end
+        return input.keys.pressed[key] and 1/30 or 0
+    end
+    local right = (step("right")-step("left"))*camera.distance*0.4
+    local up = (step("up")-step("down"))*camera.distance*0.4
+    local sy,cy = math.sin(camera.yaw),math.cos(camera.yaw)
+    local sp,cp = math.sin(camera.pitch),math.cos(camera.pitch)
+    camera.x = clamp(camera.x + cy*right - sy*sp*up,-0.8,0.8)
+    camera.y = clamp(camera.y + cp*up,-0.8,0.8)
+    camera.z = clamp(camera.z - sy*right - cy*sp*up,-0.8,0.8)
+end
+
+local function sample(width,height,settings,pose)
+    pose = pose or presetCamera(settings)
     local scale = math.min(1,limit/math.max(width,height))
     local w,h = math.max(1,math.floor(width*scale)),math.max(1,math.floor(height*scale))
-    local view = string.pack("<I4I4I4I4",w,h,settings,0)
+    local horizontal = pose.distance*math.cos(pose.pitch)
+    local view = string.pack("<I4I4I4I4ffffffff",w,h,settings & 6,0,
+        pose.x + horizontal*math.sin(pose.yaw),pose.y + pose.distance*math.sin(pose.pitch),
+        pose.z + horizontal*math.cos(pose.yaw),0, pose.x,pose.y,pose.z,0)
     metal.compute(beginSample,1,{[0]=view,[1]=previous},{[0]=ordinal})
     metal.compute2D(trace,w,h,{[0]=scene,[2]=view},{[0]=ordinal,[1]=history,[2]=nextMean})
     metal.compute2D(saveMean,w,h,{},{[0]=nextMean,[1]=history,[2]=ordinal})
@@ -183,11 +248,17 @@ end
 
 function render()
     return ui.vstack{spacing=8,
-        ui.canvas{id="cornell-box",height=320,on_frame=function(frame)
-            metal.present(display,sample(frame.width,frame.height,options))
+        ui.canvas{id="cornell-box",height=320,interactive=true,on_frame=function(frame)
+            navigate(frame)
+            metal.present(display,sample(frame.width,frame.height,options,camera))
         end},
+        ui.text{"Drag to orbit · Scroll to zoom · Arrow keys to pan"},
         ui.hstack{spacing=8,
-            ui.button{"Move camera",id="camera",on_tap=function() options = options ~ 1 end},
+            ui.button{"Switch camera preset",id="camera",on_tap=function()
+                options = options ~ 1
+                camera = presetCamera(options)
+                dragX,lastTime = nil,nil
+            end},
             ui.button{"Move light",id="light",on_tap=function() options = options ~ 2 end},
             ui.button{options & 4 ~= 0 and "Direct light only" or "Add indirect light",
                 id="bounce",on_tap=function() options = options ~ 4 end}

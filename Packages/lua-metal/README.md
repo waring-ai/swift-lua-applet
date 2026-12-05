@@ -397,6 +397,8 @@ Render shaders can sample all three formats. BGRA compute textures also support 
 
 [Cornell Box](Examples/CornellBox.lua) accumulates one light path per pixel per submitted frame, up to 512 samples at a maximum of 320 pixels on the longest side. Its ceiling light casts soft shadows. Diffuse surfaces scatter light onto neighboring walls and the polished sphere reflects the room. The running average stays in linear HDR until the display shader tone-maps it. Moving the camera or light, toggling indirect lighting, or changing the tracing dimensions starts at sample one. A discarded live frame preserves the previous image and sample count.
 
+Click the canvas, then drag to orbit, scroll to zoom, or use the arrow keys to pan. Escape releases control. Taking or releasing control preserves the sample history while the camera is stationary. The camera preset button still switches between the two starting views.
+
 Run `lua Tests/CornellBox.lua` with the stock module to check convergence, color bleed and resets. An optional output path receives the 48 × 48 BGRA image at sample 64. Set `LUA_METAL_CORNELL_REFERENCE` to that file when running the Swift tests on the same GPU to compare it byte for byte with the live canvas.
 
 ## Partial buffer updates
