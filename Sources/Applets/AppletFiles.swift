@@ -47,6 +47,22 @@ nonisolated struct AppletFiles: Sendable {
         return text
     }
 
+    /// When the file last changed, or nil when nothing is there or the path is one an applet may not reach.
+    func modificationDate(_ path: String) -> Date? {
+        guard let location = try? locate(path, creatingFolders: false) else { return nil }
+        return (try? FileManager.default.attributesOfItem(atPath: location))?[.modificationDate] as? Date
+    }
+
+    /// The folder holding `file`, as a path from the root, `""` for the root itself; nil when `file` is outside it.
+    func relativeFolder(of file: URL) -> String? {
+        let folder = file.deletingLastPathComponent().path(percentEncoded: false)
+        guard let real = Self.realPath(folder) else { return nil }
+        let rootPath = root.path(percentEncoded: false).trimmingTrailingSlash
+        if real == rootPath { return "" }
+        guard real.hasPrefix(rootPath + "/") else { return nil }
+        return String(real.dropFirst(rootPath.count + 1))
+    }
+
     func exists(_ path: String) throws -> Bool {
         guard let location = try locate(path, creatingFolders: false) else { return false }
         return FileManager.default.fileExists(atPath: location)

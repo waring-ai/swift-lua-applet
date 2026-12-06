@@ -56,6 +56,11 @@ int klua_load(klua_State *S, const uint8_t *source, size_t length, const char *n
 /* Protected call. On failure the top of the stack is always a string. nresults -1 keeps all. */
 int klua_call(klua_State *S, int nargs, int nresults);
 void klua_push_host_function(klua_State *S, int function_id);
+/*
+** Like a host function, but the host must return exactly two strings, a chunk's source and its name, and the
+** script receives the chunk compiled as text (binary chunks are refused) or a Lua error at the calling line.
+*/
+void klua_push_chunk_function(klua_State *S, int function_id);
 
 /* Raw stack access. None of these raise; push only after klua_checkstack. */
 int klua_gettop(klua_State *S);

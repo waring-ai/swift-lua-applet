@@ -34,6 +34,31 @@ import Testing
         #expect(throws: LuaError.self) { try lua.run("\u{1B}Lua\u{54}", name: "test") }
     }
 
+    @Test func chunkLoadersCompileTextTheHostChose() throws {
+        let lua = try LuaState()
+        lua.registerChunkLoader("load", in: "host") { arguments in
+            switch arguments.first?.stringValue {
+            case "good": ("return ... .. '!'", "good.lua")
+            case "broken": ("return = 1", "broken.lua")
+            case "binary": ("\u{1B}Lua\u{54}", "binary.lua")
+            default: throw LuaError(kind: .host, message: "no such chunk")
+            }
+        }
+        try lua.run("""
+            function probe(name)
+              local ok, result = pcall(function() return host.load(name)("hi") end)
+              return ok, result
+            end
+            """, name: "test")
+        #expect(try lua.call("probe", [.string("good")]) == [.bool(true), .string("hi!")])
+        let broken = try lua.call("probe", [.string("broken")])
+        #expect(broken.first == .bool(false))
+        #expect(broken.last?.stringValue?.hasPrefix("broken.lua:1:") == true)
+        #expect(try lua.call("probe", [.string("binary")]).first == .bool(false))
+        let missing = try lua.call("probe", [.string("other")])
+        #expect(missing.last?.stringValue?.contains("no such chunk") == true)
+    }
+
     @Test func syntaxErrorsCarryTheLine() throws {
         let error = try #require(LuaState.syntaxError(in: "local a = 1\nlocal b = = 2", name: "applet"))
         #expect(error.kind == .syntax)

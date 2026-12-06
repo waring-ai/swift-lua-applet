@@ -21,6 +21,8 @@ nonisolated struct AppletStep: Sendable {
     var cancelledRuns: [Int] = []
     /// The interpreter is gone: nothing more can run until the script is loaded again.
     var isDead = false
+    /// The files `require` looked at during this step, found or not.
+    var moduleLookups: [AppletModules.Lookup] = []
 }
 
 /// One applet's Lua interpreter, on a thread of its own.
@@ -38,6 +40,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
 
     private var stateStore: AppletStateStore
     private let files: AppletFiles
+    private let modules: AppletModules
     private let capabilities: AppletCapabilities
     private let configure: AppletConfiguration
     private let limits: LuaLimits
@@ -67,10 +70,13 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
     private var snapshot = AppletRunSnapshot()
     private var queuedRuns: [AppletRun] = []
     private var cancelledRuns: [Int] = []
+    private var moduleLookups: [AppletModules.Lookup] = []
 
     /// `capabilities` decides what the script may run, and so which run functions it has.
+    /// `scriptFolder`, the script's folder as a path from the files' root, is where `require` looks first.
     init(
         files: AppletFiles,
+        scriptFolder: String? = nil,
         stateStore: AppletStateStore,
         capabilities: AppletCapabilities = [],
         configure: @escaping AppletConfiguration = { _ in },
@@ -80,6 +86,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         self.stateStore = stateStore
         self.configure = configure
         self.files = files
+        modules = AppletModules(files: files, scriptFolder: scriptFolder)
         self.capabilities = capabilities
         self.limits = limits
         watchdog = watchdogSeconds
@@ -141,12 +148,16 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                     if let command = try frame.encode(id: id, elapsed: elapsed, lua: lua, thread: runtime.thread) {
                         runtime.lastLiveCommand = command
                     }
-                    return AppletStep(frameRevision: revision, log: runtime.log)
+                    return AppletStep(frameRevision: revision, log: runtime.log, moduleLookups: runtime.moduleLookups)
                 } catch {
-                    return AppletStep(log: runtime.log, problem: runtime.problem(error, .render))
+                    return AppletStep(
+                        log: runtime.log,
+                        problem: runtime.problem(error, .render),
+                        moduleLookups: runtime.moduleLookups
+                    )
                 }
             }
-            if step.isDead || !step.log.isEmpty { report(step) }
+            if step.isDead || !step.log.isEmpty || !step.moduleLookups.isEmpty { report(step) }
             if let problem = step.problem {
                 frame.cancel()
                 return problem.message
@@ -243,7 +254,13 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         } catch {
             lua = nil
             setRunning(nil)
-            return AppletStep(writes: writes, log: log, problem: problem(error, .load), isDead: true)
+            return AppletStep(
+                writes: writes,
+                log: log,
+                problem: problem(error, .load),
+                isDead: true,
+                moduleLookups: moduleLookups
+            )
         }
         return renderOnThread(after: nil)
     }
@@ -295,6 +312,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         log = []
         queuedRuns = []
         cancelledRuns = []
+        moduleLookups = []
     }
 
     private func renderOnThread(after failure: AppletProblem?) -> AppletStep {
@@ -392,7 +410,8 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                 problem: failure,
                 queuedRuns: queuedRuns,
                 cancelledRuns: cancelledRuns,
-                isDead: isCancelled
+                isDead: isCancelled,
+                moduleLookups: moduleLookups
             )
         } catch {
             return AppletStep(
@@ -401,7 +420,8 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                 problem: failure ?? problem(error, .render),
                 queuedRuns: queuedRuns,
                 cancelledRuns: cancelledRuns,
-                isDead: isCancelled
+                isDead: isCancelled,
+                moduleLookups: moduleLookups
             )
         }
     }
@@ -467,7 +487,20 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             return []
         }
         registerFiles(on: lua)
+        registerModules(on: lua)
         registerRuns(on: lua)
+    }
+
+    /// What `require` compiles: a Lua file of the applet's files, found as `AppletModules` says. The prelude keeps
+    /// what each module returned, so a module runs once per interpreter.
+    private func registerModules(on lua: LuaState) {
+        lua.registerChunkLoader("load_module", in: "__host") { [unowned self] arguments in
+            guard let name = arguments.first?.stringValue else {
+                throw LuaError(kind: .host, message: "require needs a module name, such as require(\"lib.stats\")")
+            }
+            let module = try self.modules.resolve(name) { self.moduleLookups.append($0) }
+            return (module.source, module.path)
+        }
     }
 
     private static func stateKey(_ arguments: [LuaValue]) throws -> String {

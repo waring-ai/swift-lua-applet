@@ -248,7 +248,8 @@ int klua_call(klua_State *S, int nargs, int nresults) {
     return status;
 }
 
-static int host_trampoline(lua_State *L) {
+/* Runs the host function named by the closure's upvalue and returns its result count, raising its failure. */
+static int call_host(lua_State *L) {
     klua_State *S = owner(L);
     int function_id = (int)lua_tointeger(L, lua_upvalueindex(1));
     int enforcing = S->enforcing;
@@ -266,9 +267,35 @@ static int host_trampoline(lua_State *L) {
     return results;
 }
 
+static int host_trampoline(lua_State *L) {
+    return call_host(L);
+}
+
+/*
+** The host hands back a chunk's source and name, which are compiled here as text, never as bytecode, under the
+** script's memory cap. The script gets the compiled function, so it runs code the host chose without ever
+** holding load() itself.
+*/
+static int chunk_trampoline(lua_State *L) {
+    int results = call_host(L);
+    if (results != 2 || lua_type(L, -2) != LUA_TSTRING || lua_type(L, -1) != LUA_TSTRING) {
+        return luaL_error(L, "the host gave no source to compile");
+    }
+    size_t length = 0;
+    const char *source = lua_tolstring(L, -2, &length);
+    const char *name = lua_tostring(L, -1);
+    if (luaL_loadbufferx(L, source, length, name, "t") != LUA_OK) return lua_error(L);
+    return 1;
+}
+
 void klua_push_host_function(klua_State *S, int function_id) {
     lua_pushinteger(S->L, function_id);
     lua_pushcclosure(S->L, host_trampoline, 1);
+}
+
+void klua_push_chunk_function(klua_State *S, int function_id) {
+    lua_pushinteger(S->L, function_id);
+    lua_pushcclosure(S->L, chunk_trampoline, 1);
 }
 
 /* ---- Raw stack access ---- */

@@ -617,10 +617,40 @@ public nonisolated enum AppletReference {
         A missing file is `nil`, not an error, so write `fs.read_csv(path) or {}` and say in the interface what to run
         to produce it.
 
+        ## Modules
+
+        `require(name)` loads another Lua file of the project's files, so a large applet can share helpers between
+        scripts. A name is dot-separated parts of letters, digits, `_` and `-`: `require("lib.stats")` looks for
+        `lib/stats.lua`, then `lib/stats/init.lua`, first in the folder that holds the script and then from the root of
+        the project's files. Modules obey the same rules as the `fs` functions: they cannot leave the project's files or
+        reach `.git`, and each may be 256 KB.
+
+        ```lua
+        -- lib/stats.lua
+        local M = {}
+        function M.mean(rows, key)
+          local total = 0
+          for _, row in ipairs(rows) do total = total + row[key] end
+          return #rows > 0 and total / #rows or 0
+        end
+        return M
+
+        -- the applet
+        local stats = require("lib.stats")
+        ```
+
+        - A module runs once per interpreter, as a function of the same globals as the script, given its name as `...`.
+          What it returns (`true` when nothing) is what every `require` of that name returns.
+        - A module that fails to load or compile fails the `require` with the file and line. A module that requires
+          itself, directly or through others, is an error.
+        - Changing a module, or adding a file a `require` looked for, loads the script again from the start.
+        - Keep modules in a folder of their own, such as `lib/`, so the host does not take them for applets.
+
         ## Sandbox and limits
 
         Available: base, table, string, math, utf8 and print.
-        Not available: `io`, `os`, `require`, `load`, coroutines, timers, `__gc`, and any file outside the project;
+        `require` loads only Lua files of the project's files, as source text.
+        Not available: `io`, `os`, `package`, `load`, coroutines, timers, `__gc`, and any file outside the project;
         the script itself reaches no network.
         Each load, handler and render may run for 2 seconds and 20 million instructions; the script may use 32 MB;
         an interface may have 2,000 elements; a script may be 256 KB.

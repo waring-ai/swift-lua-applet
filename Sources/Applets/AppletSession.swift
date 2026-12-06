@@ -31,6 +31,10 @@ public final class AppletSession {
     @ObservationIgnored private let stateStore: AppletStateStore
     @ObservationIgnored private let configure: AppletConfiguration
     @ObservationIgnored private let files: AppletFiles
+    /// The script's folder as a path from the files' root, where `require` looks first; nil outside the files.
+    @ObservationIgnored private let scriptFolder: String?
+    /// The files `require` looked at since the script was loaded, by path, with when each last changed.
+    @ObservationIgnored private var moduleLookups: [String: AppletModules.Lookup] = [:]
     @ObservationIgnored private let runner: (any AppletRunner)?
     @ObservationIgnored private var nextRunID = 1
     @ObservationIgnored private var currentRun: (id: Int, task: Task<Void, Never>)?
@@ -82,7 +86,9 @@ public final class AppletSession {
         self.configure = configure
         self.stateStore = stateStore
         scriptURL = script
-        self.files = AppletFiles(root: files)
+        let files = AppletFiles(root: files)
+        self.files = files
+        scriptFolder = files.relativeFolder(of: script)
         self.capabilities = capabilities
         self.runner = runner
     }
@@ -122,6 +128,7 @@ public final class AppletSession {
             runtime?.shutdown()
             runtime = nil
             log = []
+            moduleLookups = [:]
             switch readScript() {
             case .failure(let failure):
                 tree = nil
@@ -129,6 +136,7 @@ public final class AppletSession {
             case .success(let script):
                 let runtime = AppletRuntime(
                     files: files,
+                    scriptFolder: scriptFolder,
                     stateStore: stateStore,
                     capabilities: capabilities,
                     configure: configure
@@ -143,7 +151,17 @@ public final class AppletSession {
     }
 
     /// Draws again because the project's files may have changed. Requests made while one is waiting fold into it.
+    ///
+    /// When a module the script required has changed, or a file `require` looked for has appeared, the script is
+    /// loaded again instead, since its top level is what ran the modules. That holds even when the last load
+    /// failed, so fixing a module brings the applet back.
     public func refresh() {
+        if modulesChanged {
+            // Forgotten now, so refreshes asked for before the reload starts do not ask for another.
+            moduleLookups = [:]
+            Task { await reload() }
+            return
+        }
         guard runtime != nil, !refreshQueued else { return }
         refreshQueued = true
         Task {
@@ -186,6 +204,7 @@ public final class AppletSession {
             frame, id: id, revision: revision, elapsed: elapsed, values: values, runs: runSnapshot
         ) { step in
             guard self.runtime === runtime else { return }
+            noteModules(step.moduleLookups)
             if !step.log.isEmpty { log = Array((log + step.log).suffix(AppletRuntime.maxLogLines)) }
             if step.isDead {
                 problem = step.problem
@@ -213,6 +232,17 @@ public final class AppletSession {
         }
     }
 
+    private var modulesChanged: Bool {
+        moduleLookups.values.contains { files.modificationDate($0.path) != $0.modified }
+    }
+
+    /// Keeps the first look at each file: a change since then is what a refresh looks for.
+    private func noteModules(_ lookups: [AppletModules.Lookup]) {
+        for lookup in lookups where moduleLookups[lookup.path] == nil {
+            moduleLookups[lookup.path] = lookup
+        }
+    }
+
     private func enqueue(_ work: @escaping @MainActor () async -> Void) async {
         let previous = tail
         let task = Task { @MainActor in
@@ -224,6 +254,7 @@ public final class AppletSession {
     }
 
     private func apply(_ step: AppletStep) {
+        noteModules(step.moduleLookups)
         for (id, value) in step.writes {
             values[id] = value == .null ? nil : value
         }

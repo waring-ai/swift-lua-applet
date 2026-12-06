@@ -100,6 +100,27 @@ nonisolated enum AppletPrelude {
         }
         json = { decode = host.json_decode, encode = host.json_encode }
 
+        -- Modules are Lua files of the project's files, compiled by the host. Each runs once per interpreter, and
+        -- what it returned (true when nothing) is handed to every later require of the same name.
+        local load_module = host.load_module
+        local loaded, loading = {}, {}
+        function require(name)
+          if type(name) ~= "string" then error("require needs a module name, such as require(\"lib.stats\")", 2) end
+          local value = loaded[name]
+          if value ~= nil then return value end
+          if loading[name] then error("module '" .. name .. "' requires itself through the modules it requires", 2) end
+          -- Raised again from here, so the error names the line that called require rather than this one.
+          local found, chunk = pcall(load_module, name)
+          if not found then error(chunk, 2) end
+          loading[name] = true
+          local ok, result = pcall(chunk, name)
+          loading[name] = nil
+          if not ok then error(result, 0) end
+          if result == nil then result = true end
+          loaded[name] = result
+          return result
+        end
+
         -- What each run should call when it ends, by the run's id. Kept in Lua, so the function never crosses into
         -- Swift.
         local run_done = {}

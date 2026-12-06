@@ -34,12 +34,40 @@ public final class LuaState: @unchecked Sendable {
     /// Makes `body` callable from scripts as `name`, or as `table.name` when a table is given.
     /// An error it throws reaches the script as a Lua error at the calling line.
     public func register(_ name: String, in table: String? = nil, _ body: @escaping HostFunction) {
+        install(name, in: table, body) { klua_push_host_function($0, $1) }
+    }
+
+    /// Makes `body` callable from scripts as `name`, or as `table.name`, returning a function compiled from the
+    /// source it hands back. The source is compiled as text under the script's memory cap; the chunk's `name`
+    /// prefixes its error messages, as in `lib/stats.lua:3: …`. A compile error, or an error `body` throws, reaches
+    /// the script as a Lua error at the calling line.
+    ///
+    /// This lets a host decide which code a script may load, such as files of its own folder, without giving the
+    /// script `load`.
+    public func registerChunkLoader(
+        _ name: String,
+        in table: String? = nil,
+        _ body: @escaping ([LuaValue]) throws -> (source: String, name: String)
+    ) {
+        let host: HostFunction = { arguments in
+            let chunk = try body(arguments)
+            return [.string(chunk.source), .string("=" + chunk.name)]
+        }
+        install(name, in: table, host) { klua_push_chunk_function($0, $1) }
+    }
+
+    private func install(
+        _ name: String,
+        in table: String?,
+        _ body: @escaping HostFunction,
+        push: (OpaquePointer, Int32) -> Void
+    ) {
         hostFunctions.append(body)
         let base = klua_gettop(state)
         defer { klua_settop(state, base) }
         guard klua_checkstack(state, 4) != 0 else { return }
         guard let table else {
-            klua_push_host_function(state, Int32(hostFunctions.count - 1))
+            push(state, Int32(hostFunctions.count - 1))
             klua_setglobal(state, name)
             return
         }
@@ -50,7 +78,7 @@ public final class LuaState: @unchecked Sendable {
             _ = klua_getglobal(state, table)
         }
         let index = klua_gettop(state)
-        klua_push_host_function(state, Int32(hostFunctions.count - 1))
+        push(state, Int32(hostFunctions.count - 1))
         setField(name, in: index)
     }
 
