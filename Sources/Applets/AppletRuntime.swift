@@ -23,6 +23,9 @@ nonisolated struct AppletStep: Sendable {
     var isDead = false
     /// The files `require` looked at during this step, found or not.
     var moduleLookups: [AppletModules.Lookup] = []
+    /// Every timer the script keeps, by id, with how many seconds apart it fires, when the step started or
+    /// stopped one; nil when the timers are as they were.
+    var timers: [Int: Double]?
 }
 
 /// One applet's Lua interpreter, on a thread of its own.
@@ -37,6 +40,10 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
     static let watchdogSeconds = 10.0
     static let maxLogLines = 200
     static let maxLogLineLength = 2_000
+    static let maxTimers = 16
+    /// The shortest and longest gap between a timer's ticks, in seconds. Each tick renders the applet again.
+    static let timerIntervals = 1.0...86_400.0
+    static let maxLaneLength = 32
 
     private var stateStore: AppletStateStore
     private let files: AppletFiles
@@ -71,6 +78,10 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
     private var queuedRuns: [AppletRun] = []
     private var cancelledRuns: [Int] = []
     private var moduleLookups: [AppletModules.Lookup] = []
+    /// The script's timers, by id, with their gaps in seconds. They live as long as the interpreter.
+    private var timers: [Int: Double] = [:]
+    private var nextTimerID = 1
+    private var timersChanged = false
 
     /// `capabilities` decides what the script may run, and so which run functions it has.
     /// `scriptFolder`, the script's folder as a path from the files' root, is where `require` looks first.
@@ -108,6 +119,30 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
     /// Runs the `on_done` the script gave the run `id`, if it gave one, then renders.
     func finish(run id: Int, values: [String: AppletValue], runs: AppletRunSnapshot) async -> AppletStep {
         await perform { $0.finishOnThread(id, values: values, runs: runs) }
+    }
+
+    /// Hands what running runs printed since the last time to the `on_output` each was given, then renders.
+    func output(
+        _ chunks: [Int: String],
+        values: [String: AppletValue],
+        runs: AppletRunSnapshot
+    ) async -> AppletStep {
+        await perform { runtime in
+            runtime.handleOnThread(values: values, runs: runs) { lua in
+                for (id, text) in chunks.sorted(by: { $0.key < $1.key }) {
+                    _ = try lua.call("__applet_run_output", [.integer(Int64(id)), .string(text)])
+                }
+            }
+        }
+    }
+
+    /// Runs the function the script gave timer `id`, then renders.
+    func tick(timer id: Int, values: [String: AppletValue], runs: AppletRunSnapshot) async -> AppletStep {
+        await perform { runtime in
+            runtime.handleOnThread(values: values, runs: runs) { lua in
+                _ = try lua.call("__applet_tick", [.integer(Int64(id))])
+            }
+        }
     }
 
     /// Each surface holds at most one tick. Give simultaneous canvases turns in arrival order.
@@ -193,7 +228,14 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         guard !lock.withLock({ abandoned }) else { return stopped }
         return await withCheckedContinuation { continuation in
             let once = Once(continuation)
-            thread.async { [self] in _ = once.resume(work(self)) }
+            thread.async { [self] in
+                var step = work(self)
+                if timersChanged {
+                    step.timers = timers
+                    timersChanged = false
+                }
+                _ = once.resume(step)
+            }
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + watchdog) { [weak self] in
                 // Still running after this long means a C library call the hook cannot reach.
                 // Answer the caller and leave the thread to finish on its own.
@@ -241,6 +283,8 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         lua = nil
         kinds = [:]
         given = [:]
+        timers = [:]
+        timersChanged = true
         do {
             let state = try LuaState(limits: limits)
             try state.installModule("metal", open: luaopen_metal)
@@ -262,7 +306,16 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                 moduleLookups: moduleLookups
             )
         }
-        return renderOnThread(after: nil)
+        // `on_load` is a handler, so it may start runs the interface needs from the start.
+        var failure: AppletProblem?
+        handling = true
+        do {
+            _ = try lua?.call("__applet_load")
+        } catch {
+            failure = problem(error, .handler)
+        }
+        handling = false
+        return renderOnThread(after: failure)
     }
 
     private func stepOnThread(
@@ -489,6 +542,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         registerFiles(on: lua)
         registerModules(on: lua)
         registerRuns(on: lua)
+        registerTimers(on: lua)
     }
 
     /// What `require` compiles: a Lua file of the applet's files, found as `AppletModules` says. The prelude keeps
@@ -588,7 +642,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                     throw LuaError(kind: .host, message: "\(name): there is no \(value) in the project's files")
                 }
                 let request = AppletRunRequest(function: function, value: value)
-                let id = try self.queue(request, timeout: arguments, function: name)
+                let id = try self.queue(request, options: arguments, function: name)
                 return [.integer(Int64(id))]
             }
         }
@@ -600,8 +654,9 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             let newestFirst = self.snapshot.runs.values.sorted { $0.id > $1.id }
             return [.table(LuaTable(array: newestFirst.map(\.luaValue)))]
         }
-        lua.register("run_busy", in: "__host") { [unowned self] _ in
-            [.bool(self.snapshot.runs.values.contains { !$0.isFinished })]
+        lua.register("run_busy", in: "__host") { [unowned self] arguments in
+            let lane = arguments.first?.stringValue
+            return [.bool(self.snapshot.runs.values.contains { !$0.isFinished && (lane == nil || $0.lane == lane) })]
         }
         lua.register("run_cancel", in: "__host") { [unowned self] arguments in
             try self.refuseOutsideHandlers("runs.cancel")
@@ -615,8 +670,9 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         }
     }
 
-    /// Adds a run to those the session will start, and returns its id.
-    private func queue(_ request: AppletRunRequest, timeout arguments: [LuaValue], function: String) throws -> Int {
+    /// Adds a run to those the session will start, and returns its id. After what it runs come the timeout in
+    /// seconds and the lane, either of them nil.
+    private func queue(_ request: AppletRunRequest, options arguments: [LuaValue], function: String) throws -> Int {
         let active = snapshot.runs.values.filter { !$0.isFinished }.count
         guard active < AppletRun.maxActive else {
             throw LuaError(
@@ -631,11 +687,42 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             }
             timeout = min(max(.seconds(1), .seconds(seconds)), AppletRun.maximumTimeout)
         }
-        let run = AppletRun(id: snapshot.nextID, request: request, timeout: timeout)
+        var lane = AppletRun.defaultLane
+        if arguments.count > 2, !arguments[2].isNil {
+            guard let name = arguments[2].stringValue, (1...Self.maxLaneLength).contains(name.count) else {
+                throw LuaError(kind: .host, message: "\(function): lane must be a name of 1 to \(Self.maxLaneLength) characters")
+            }
+            lane = name
+        }
+        let run = AppletRun(id: snapshot.nextID, request: request, timeout: timeout, lane: lane)
         snapshot.nextID += 1
         snapshot.runs[run.id] = run
         queuedRuns.append(run)
         return run.id
+    }
+
+    private func registerTimers(on lua: LuaState) {
+        lua.register("timer_start", in: "__host") { [unowned self] arguments in
+            guard !self.rendering, !self.drawingFrame else {
+                throw LuaError(kind: .host, message: "timer.every cannot start inside render(); start it in on_load or a handler")
+            }
+            guard let seconds = arguments.first?.doubleValue, seconds.isFinite else {
+                throw LuaError(kind: .host, message: "timer.every needs a number of seconds first")
+            }
+            guard self.timers.count < Self.maxTimers else {
+                throw LuaError(kind: .host, message: "a script may keep at most \(Self.maxTimers) timers; cancel one first")
+            }
+            let id = self.nextTimerID
+            self.nextTimerID += 1
+            self.timers[id] = min(max(seconds, Self.timerIntervals.lowerBound), Self.timerIntervals.upperBound)
+            self.timersChanged = true
+            return [.integer(Int64(id))]
+        }
+        lua.register("timer_cancel", in: "__host") { [unowned self] arguments in
+            guard let id = arguments.first?.doubleValue, self.timers.removeValue(forKey: Int(id)) != nil else { return [] }
+            self.timersChanged = true
+            return []
+        }
     }
 
     private func refuseOutsideHandlers(_ function: String) throws {
@@ -813,12 +900,21 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             // Checked here so that widths the grid cannot use fail the render and say why.
             _ = try AppletGrid.tracks(node.props["columns"], of: id)
         }
+        if kind == .column {
+            node.tints = (table.fields["tints"]?.tableValue?.fields ?? [:]).compactMapValues(\.stringValue)
+        }
         if kind == .table {
-            let columns = (table.fields["children"]?.tableValue?.array ?? []).map {
-                ($0.tableValue?.fields["cells"]?.tableValue?.array ?? []).map(cell)
-            }
+            let children = table.fields["children"]?.tableValue?.array ?? []
+            let columns = children.map { ($0.tableValue?.fields["cells"]?.tableValue?.array ?? []).map(cell) }
+            let subtitles = children.map { ($0.tableValue?.fields["subtitles"]?.tableValue?.array ?? []).map(cell) }
+            let hasSubtitles = subtitles.contains { !$0.isEmpty }
             node.rows = (table.fields["keys"]?.tableValue?.array ?? []).enumerated().map { index, key in
-                AppletTableRow(id: index, key: cell(key), cells: columns.map { index < $0.count ? $0[index] : .null })
+                AppletTableRow(
+                    id: index,
+                    key: cell(key),
+                    cells: columns.map { index < $0.count ? $0[index] : .null },
+                    subtitles: hasSubtitles ? subtitles.map { index < $0.count ? $0[index] : .null } : []
+                )
             }
             // A column of nothing but numbers lines them up on the right unless the script chose.
             for (index, cells) in columns.enumerated() where node.children[index].props["align"] == nil {
@@ -849,7 +945,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         case .chart: return AppletChartSelection(node).isEnabled ? given ?? .null : nil
         case .table: return node.flag("selectable") ? given ?? .null : nil
         case .tabs, .sidebar: return given ?? node.tabs.first?.tabKey ?? .null
-        case .disclosure: return .bool(given?.bool ?? false)
+        case .disclosure, .popover: return .bool(given?.bool ?? false)
         default: return nil
         }
     }

@@ -16,16 +16,18 @@ nonisolated enum AppletPrelude {
         local elements = {}
 
         local kinds = {
-          "vstack", "hstack", "zstack", "scroll", "grid", "section", "spacer", "divider",
+          "vstack", "hstack", "zstack", "scroll", "grid", "section", "spacer", "divider", "hsplit", "vsplit",
           "tabs", "sidebar", "tab", "disclosure", "table", "column",
           "text", "image", "progress", "badge", "canvas",
-          "button", "textfield", "texteditor", "toggle", "picker", "slider", "stepper",
+          "button", "textfield", "texteditor", "toggle", "picker", "slider", "stepper", "menu", "popover",
           "chart", "bar", "line", "area", "point", "rule", "sector", "rectangle", "surface",
         }
         local marks = { bar = true, line = true, area = true, point = true, rule = true, sector = true, rectangle = true, surface = true }
         -- Elements that hold one kind of child only, and the children that belong nowhere else.
         local holds = { tabs = "tab", sidebar = "tab", table = "column" }
         local homes = { tab = "ui.tabs{ ... } or ui.sidebar{ ... }", column = "ui.table{ ... }" }
+        -- A menu lists actions: buttons, the dividers between them, and menus within it.
+        local menuItems = { button = true, divider = true, menu = true }
         local events = { on_tap = "tap", on_change = "change", on_submit = "submit" }
 
         ui = {}
@@ -121,24 +123,44 @@ nonisolated enum AppletPrelude {
           return result
         end
 
-        -- What each run should call when it ends, by the run's id. Kept in Lua, so the function never crosses into
-        -- Swift.
-        local run_done = {}
+        -- What each run should call when it ends, and as it prints, by the run's id. Kept in Lua, so the functions
+        -- never cross into Swift.
+        local run_done, run_output = {}, {}
 
         local function start_run(start, name, what, options)
-          local timeout, done
+          local timeout, done, output, lane
           if type(options) == "function" then
             done = options
           elseif type(options) == "table" then
             timeout, done = rawget(options, "timeout"), rawget(options, "on_done")
+            output, lane = rawget(options, "on_output"), rawget(options, "lane")
           elseif options ~= nil then
-            error(name .. " takes { timeout = seconds, on_done = function(run) ... end } after what it runs", 0)
+            error(name .. " takes { timeout = seconds, lane = name, on_output = function(text, run) ... end, "
+              .. "on_done = function(run) ... end } after what it runs", 0)
           end
           if done ~= nil and type(done) ~= "function" then error("on_done for " .. name .. " must be a function", 0) end
-          local id = start(what, timeout)
-          run_done[id] = done
+          if output ~= nil and type(output) ~= "function" then error("on_output for " .. name .. " must be a function", 0) end
+          local id = start(what, timeout, lane)
+          run_done[id], run_output[id] = done, output
           return id
         end
+
+        -- What each timer calls, by the timer's id. The host keeps only the ids and how often they fire.
+        local ticks = {}
+        timer = {
+          every = function(seconds, fn)
+            if type(fn) ~= "function" then error("timer.every takes a number of seconds and a function", 2) end
+            local id = host.timer_start(seconds)
+            ticks[id] = fn
+            return id
+          end,
+          cancel = function(id)
+            if ticks[id] == nil then return false end
+            ticks[id] = nil
+            host.timer_cancel(id)
+            return true
+          end,
+        }
 
         local functions = host.functions()
         local modules = {}
@@ -255,14 +277,21 @@ nonisolated enum AppletPrelude {
           end
           if #node.children == 0 then error("ui.table '" .. id .. "' needs a ui.column{ ... } for each column it shows", 0) end
           if key ~= nil and type(key) ~= "string" then error("key on '" .. id .. "' must name a field of its rows", 0) end
-          local fields = {}
+          local fields, subtitles = {}, {}
           for position, column in ipairs(node.children) do
             local field = column.props.field
             if field == nil then field = column.props.label end
-            if type(field) ~= "string" then
+            -- A column of buttons shows no field of its own.
+            if field == nil and column.props.symbol ~= nil then field = false end
+            if field ~= false and type(field) ~= "string" then
               error("ui.column '" .. column.id .. "' needs field = the name of the row field it shows", 0)
             end
-            fields[position], column.cells = field, {}
+            local subtitle = column.props.subtitle
+            if subtitle ~= nil and type(subtitle) ~= "string" then
+              error("subtitle on '" .. column.id .. "' must name a field of its table's rows", 0)
+            end
+            fields[position], subtitles[position], column.cells = field, subtitle, {}
+            if subtitle ~= nil then column.subtitles = {} end
           end
           local count = #data
           if count > 1000 then error("ui.table '" .. id .. "' has more than 1000 rows; show a page of them or aggregate the data first", 0) end
@@ -275,8 +304,15 @@ nonisolated enum AppletPrelude {
               error("row " .. index .. " of the data on '" .. id .. "' must be a table keyed by field name", 0)
             end
             for position, field in ipairs(fields) do
-              local value = rawget(row, field)
-              node.children[position].cells[index] = value ~= nil and plain(value, "field '" .. field .. "'", id)
+              local column = node.children[position]
+              local value = nil
+              if field then value = rawget(row, field) end
+              column.cells[index] = value ~= nil and plain(value, "field '" .. tostring(field) .. "'", id)
+              local subtitle = subtitles[position]
+              if subtitle ~= nil then
+                local second = rawget(row, subtitle)
+                column.subtitles[index] = second ~= nil and plain(second, "field '" .. subtitle .. "'", id)
+              end
             end
             if key == nil then
               keys[index] = index
@@ -332,6 +368,8 @@ nonisolated enum AppletPrelude {
             error("ui." .. kind .. " belongs directly in " .. homes[kind], 0)
           elseif holds[parent] and holds[parent] ~= kind then
             error("ui." .. parent .. " holds only ui." .. holds[parent] .. "{ ... } elements, not ui." .. kind, 0)
+          elseif parent == "menu" and not menuItems[kind] then
+            error("ui.menu holds only ui.button, ui.divider and ui.menu, not ui." .. kind, 0)
           end
           local data, fn
           local id = rawget(spec, "id")
@@ -392,6 +430,10 @@ nonisolated enum AppletPrelude {
                 local widths = {}
                 for position = 1, #value do widths[position] = tostring(value[position]) end
                 node.props.columns = table.concat(widths, " ")
+              elseif key == "colors" and kind == "column" then
+                if type(value) ~= "table" then error("colors on '" .. id .. "' must map cell values to colour names", 0) end
+                node.tints = {}
+                for cellValue, color in next, value do node.tints[tostring(cellValue)] = tostring(color) end
               elseif key == "colors" and kind == "chart" then
                 if type(value) ~= "table" then error("colors on '" .. id .. "' must be a list of colour names", 0) end
                 node.colors, node.tints = {}, {}
@@ -464,10 +506,27 @@ nonisolated enum AppletPrelude {
           draw({elapsed = elapsed, width = width, height = height, input = input})
         end
 
+        function __applet_load()
+          local load = rawget(_G, "on_load")
+          if load == nil then return end
+          if type(load) ~= "function" then error("on_load must be a function", 0) end
+          load()
+        end
+
         function __applet_run_finished(id)
           local done = run_done[id]
-          run_done[id] = nil
+          run_done[id], run_output[id] = nil, nil
           if done ~= nil then done(host.run_get(id)) end
+        end
+
+        function __applet_run_output(id, text)
+          local output = run_output[id]
+          if output ~= nil then output(text, host.run_get(id)) end
+        end
+
+        function __applet_tick(id)
+          local fn = ticks[id]
+          if fn ~= nil then fn() end
         end
 
         function __applet_dispatch(id, event, value)

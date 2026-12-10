@@ -24,7 +24,7 @@ nonisolated enum AppletOutline {
             } else if node.kind == .progress, let value = node.number("value") {
                 line += " value=" + AppletValue.format(value)
             }
-            for key in ["title", "placeholder", "symbol", "group", "field", "key"] {
+            for key in ["title", "placeholder", "symbol", "group", "field", "subtitle", "key"] {
                 if let text = node.string(key) { line += " \(key)=" + quoted(text) }
             }
             if !node.options.isEmpty { line += " options=[" + node.options.map(\.value.text).joined(separator: ", ") + "]" }

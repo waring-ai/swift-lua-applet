@@ -16,6 +16,8 @@ struct AppletTableView: View {
 
     private static let headerHeight: CGFloat = 28
     private static let rowHeight: CGFloat = 24
+    /// A row whose cells carry a second line.
+    private static let tallRowHeight: CGFloat = 38
     /// The room the table leaves above its first row and below its last.
     private static let inset: CGFloat = 6
     /// How many rows a table shows before it scrolls, when the script gave it no height.
@@ -44,7 +46,8 @@ struct AppletTableView: View {
     }
 
     private var naturalHeight: CGFloat {
-        Self.headerHeight + CGFloat(min(max(node.rows.count, 2), Self.shownRows)) * Self.rowHeight + Self.inset
+        let rowHeight = node.rows.contains { !$0.subtitles.isEmpty } ? Self.tallRowHeight : Self.rowHeight
+        return Self.headerHeight + CGFloat(min(max(node.rows.count, 2), Self.shownRows)) * rowHeight + Self.inset
     }
 
     @ViewBuilder private var table: some View {
@@ -60,18 +63,48 @@ struct AppletTableView: View {
         TableColumnForEach(columns) { column in
             let width = column.node.number("width").flatMap { $0.isFinite ? CGFloat(max(20, $0)) : nil }
             TableColumn(Text(verbatim: column.node.string("label") ?? "")) { row in
-                cell(row.cells[column.index], in: column.node)
+                cell(row, at: column.index, in: column.node)
             }
             .width(min: width ?? 40, ideal: width, max: width)
             .alignment(alignment(of: column.node))
         }
     }
 
-    private func cell(_ value: AppletValue, in column: AppletNode) -> some View {
-        Text(verbatim: value == .null ? "" : value.text)
-            .font(.system(size: 12, design: column.flag("mono") ? .monospaced : .default))
-            .foregroundStyle(theme.appletColor(column.string("color")) ?? theme.ink)
+    /// One cell: a button when the column has a symbol and an `on_tap`, a capsule for `style = "badge"`, and
+    /// otherwise text, with the column's `subtitle` field under it.
+    @ViewBuilder private func cell(_ row: AppletTableRow, at index: Int, in column: AppletNode) -> some View {
+        let value = row.cells[index]
+        let text = value == .null ? "" : value.text
+        let tint = theme.appletColor(column.tints[text] ?? column.string("color"))
+        if let symbol = column.string("symbol"), column.handlers.contains("tap") {
+            Button { session.tap(column, value: row.key) } label: {
+                AppletButtonLabel(title: text, symbol: symbol)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(tint ?? theme.ink2)
+            .accessibilityLabel(column.string("help") ?? column.string("label") ?? symbol)
+            .modifier(AppletCellHelp(text: column.string("help")))
+        } else if column.string("style") == "badge" {
+            if value != .null {
+                Text(verbatim: text).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(tint ?? theme.accent)
+                    .lineLimit(1)
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(Capsule().fill((tint ?? theme.accent).opacity(0.14)))
+            }
+        } else {
+            let subtitle = index < row.subtitles.count ? row.subtitles[index] : .null
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    if let symbol = column.string("symbol") { Image(systemName: symbol) }
+                    Text(verbatim: text).font(.system(size: 12, design: column.flag("mono") ? .monospaced : .default))
+                }
+                .foregroundStyle(tint ?? theme.ink)
+                if subtitle != .null {
+                    Text(verbatim: subtitle.text).font(.system(size: 11)).foregroundStyle(theme.ink3)
+                }
+            }
             .lineLimit(1)
+        }
     }
 
     private func alignment(of column: AppletNode) -> TableColumnAlignment {
@@ -94,5 +127,13 @@ struct AppletTableView: View {
                 session.setValue(row?.key ?? .null, for: node)
             }
         )
+    }
+}
+
+private struct AppletCellHelp: ViewModifier {
+    let text: String?
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let text { content.help(text) } else { content }
     }
 }

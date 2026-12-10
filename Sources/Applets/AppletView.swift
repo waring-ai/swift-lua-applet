@@ -24,6 +24,9 @@ public struct AppletView: View {
         }
         .environment(\.appletTheme, theme)
         .task(id: ObjectIdentifier(session)) { await session.ensureLoaded() }
+        // An applet off screen keeps its timers but does not tick, so a hidden panel does not poll.
+        .onAppear { session.setTimersActive(true) }
+        .onDisappear { session.setTimersActive(false) }
     }
 
     private var theme: AppletTheme {
@@ -105,7 +108,7 @@ private struct AppletProblemBanner: View {
 }
 
 /// The applet's interface, top-leading in whatever room it is given. It scrolls unless the
-/// script's own root is a scroll view.
+/// script's own root is a scroll view or fills the pane.
 struct AppletSurface: View {
     let tree: AppletNode
     let session: AppletSession
@@ -113,8 +116,7 @@ struct AppletSurface: View {
     var body: some View {
         if tree.kind == .scroll {
             AppletNodeView(node: tree, session: session)
-        } else if tree.kind == .tabs || tree.kind == .sidebar {
-            // Tabs and a sidebar keep their bar in place and scroll what they show.
+        } else if Self.fillsPane(tree) {
             AppletNodeView(node: tree, session: session, fills: true)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } else {
@@ -122,6 +124,15 @@ struct AppletSurface: View {
                 AppletNodeView(node: tree, session: session)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
             }
+        }
+    }
+
+    /// Tabs, a sidebar and split views keep their bars and dividers in place and scroll what they show. A stack
+    /// with `scroll = false` stays put too, so a header above them stays in view.
+    static func fillsPane(_ node: AppletNode) -> Bool {
+        switch node.kind {
+        case .tabs, .sidebar, .hsplit, .vsplit: true
+        default: node.props["scroll"] == .bool(false)
         }
     }
 }
@@ -133,9 +144,10 @@ struct AppletNodeView: View {
     let session: AppletSession
     /// Whether the element is the applet's whole interface, with the pane's height to fill.
     var fills = false
-    /// Whether the element is a grid cell, which takes all the room the grid gives it.
+    /// Whether the element is a grid cell or a split view's pane, which takes all the room it is given.
     var stretches = false
     @Environment(\.appletTheme) private var theme
+    @Environment(\.controlSize) private var controlSize
 
     var body: some View {
         if !node.flag("hidden") {
@@ -165,6 +177,14 @@ struct AppletNodeView: View {
                     VStack(alignment: .leading, spacing: spacing) { children }.frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            // Anchored to its end, it starts there and stays there as content arrives, while the person has not
+            // scrolled away.
+            .defaultScrollAnchor(scrollAnchor, for: .initialOffset)
+            .defaultScrollAnchor(scrollAnchor, for: .sizeChanges)
+        case .hsplit:
+            HSplitView { panes }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .vsplit:
+            VSplitView { panes }.frame(maxWidth: .infinity, maxHeight: .infinity)
         case .grid:
             // The runtime has already refused columns the grid cannot use.
             AppletGridLayout(tracks: (try? AppletGrid.tracks(node.props["columns"], of: node.id)) ?? [.share(1)],
@@ -186,7 +206,11 @@ struct AppletNodeView: View {
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(theme.line, lineWidth: 0.5))
             }
         case .tabs, .sidebar:
-            AppletTabsView(node: node, session: session, fills: fills || node.number("height") != nil)
+            AppletTabsView(
+                node: node,
+                session: session,
+                fills: fills || node.number("height") != nil || node.string("max_height") == "fill"
+            )
         case .tab:
             VStack(alignment: .leading, spacing: spacing ?? 8) { children }
         case .disclosure:
@@ -239,15 +263,23 @@ struct AppletNodeView: View {
         case .progress:
             if let value = node.number("value") {
                 ProgressView(value: min(max(value, 0), 1))
-            } else {
+            } else if node.string("control_size") == nil, controlSize == .regular {
+                // A spinner is small unless the script sized it or the controls around it.
                 ProgressView().controlSize(.small)
+            } else {
+                ProgressView()
             }
         case .badge:
-            Text(label).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(theme.accent)
+            let tint = theme.appletColor(node.string("color")) ?? theme.accent
+            Text(label).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(tint)
                 .padding(.horizontal, 7).padding(.vertical, 2)
-                .background(Capsule().fill(theme.accent.opacity(0.14)))
+                .background(Capsule().fill(tint.opacity(0.14)))
         case .button:
             button
+        case .menu:
+            AppletMenuView(node: node, session: session)
+        case .popover:
+            AppletPopoverView(node: node, session: session)
         case .textfield:
             TextField(label, text: textBinding, prompt: node.string("placeholder").map { Text($0) })
                 .textFieldStyle(.roundedBorder)
@@ -370,6 +402,19 @@ struct AppletNodeView: View {
 
     private var step: Double? { node.number("step").flatMap { $0 > 0 ? $0 : nil } }
 
+    /// A split view's panes, each as big as the divider leaves it, filling it as the root would.
+    private var panes: some View {
+        ForEach(node.children) { AppletNodeView(node: $0, session: session, fills: true, stretches: true) }
+    }
+
+    private var scrollAnchor: UnitPoint? {
+        switch node.string("anchor") {
+        case "bottom": .bottom
+        case "trailing": .trailing
+        default: nil
+        }
+    }
+
     private var spacing: CGFloat? { node.number("spacing").map { CGFloat($0) } }
 
     private var alignment: Alignment {
@@ -384,7 +429,7 @@ struct AppletNodeView: View {
     }
 }
 
-private struct AppletButtonLabel: View {
+struct AppletButtonLabel: View {
     let title: String
     let symbol: String?
 
@@ -420,13 +465,15 @@ private struct AppletChrome: ViewModifier {
             .modifier(AppletTint(color: color("color")))
             .padding(insets)
             .frame(width: length("width"), height: length("height"), alignment: alignment)
-            .frame(minWidth: length("min_width"), maxWidth: limit("max_width"),
-                   minHeight: length("min_height"), maxHeight: limit("max_height"), alignment: alignment)
+            .frame(minWidth: length("min_width"), idealWidth: length("ideal_width"), maxWidth: limit("max_width"),
+                   minHeight: length("min_height"), idealHeight: length("ideal_height"), maxHeight: limit("max_height"),
+                   alignment: alignment)
             .modifier(AppletClip(radius: length("corner_radius") ?? 0))
             .background { surface }
             .overlay { border }
             .opacity(min(max(node.number("opacity") ?? 1, 0), 1))
             .disabled(node.flag("disabled"))
+            .modifier(AppletControlSize(name: node.string("control_size")))
             .modifier(AppletHelp(text: node.string("help")))
             .accessibilityIdentifier("applet-" + node.id)
     }
@@ -494,11 +541,27 @@ private struct AppletClip: ViewModifier {
     }
 }
 
+/// The element's colour, for its text and symbols and for the controls that draw with a tint, such as a progress bar.
 private struct AppletTint: ViewModifier {
     let color: Color?
 
     @ViewBuilder func body(content: Content) -> some View {
-        if let color { content.foregroundStyle(color) } else { content }
+        if let color { content.foregroundStyle(color).tint(color) } else { content }
+    }
+}
+
+/// `control_size` on an element, which the controls inside it take too.
+private struct AppletControlSize: ViewModifier {
+    let name: String?
+
+    @ViewBuilder func body(content: Content) -> some View {
+        switch name {
+        case "mini": content.controlSize(.mini)
+        case "small": content.controlSize(.small)
+        case "regular": content.controlSize(.regular)
+        case "large": content.controlSize(.large)
+        default: content
+        }
     }
 }
 

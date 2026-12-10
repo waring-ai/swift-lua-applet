@@ -56,19 +56,19 @@ nonisolated enum AppletValue: Hashable, Sendable {
 /// it with real SwiftUI controls and never interprets Lua itself.
 nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
     enum Kind: String, CaseIterable, Sendable {
-        case vstack, hstack, zstack, scroll, grid, section, spacer, divider
+        case vstack, hstack, zstack, scroll, grid, section, spacer, divider, hsplit, vsplit
         case tabs, sidebar, tab, disclosure, table, column
         case text, image, progress, badge, canvas
-        case button, textfield, texteditor, toggle, picker, slider, stepper
+        case button, textfield, texteditor, toggle, picker, slider, stepper, menu, popover
         case chart, bar, line, area, point, rule, sector, rectangle, surface
 
         /// Kinds whose current value lives in the session and can be read with `ui.get`. Tabs
-        /// and a sidebar hold the tab that is showing, a disclosure whether it is open, and a
-        /// chart or table what the person picked in it, when the script made it selectable.
+        /// and a sidebar hold the tab that is showing, a disclosure and a popover whether they are
+        /// open, and a chart or table what the person picked in it, when the script made it selectable.
         var holdsValue: Bool {
             switch self {
             case .textfield, .texteditor, .toggle, .picker, .slider, .stepper, .chart: true
-            case .tabs, .sidebar, .disclosure, .table: true
+            case .tabs, .sidebar, .disclosure, .popover, .table: true
             default: false
             }
         }
@@ -77,7 +77,7 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
         /// that `render()` can build only what is showing.
         var rendersOnChange: Bool {
             switch self {
-            case .chart, .tabs, .sidebar, .disclosure, .table: true
+            case .chart, .tabs, .sidebar, .disclosure, .popover, .table: true
             default: false
             }
         }
@@ -92,8 +92,8 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
 
         var isContainer: Bool {
             switch self {
-            case .vstack, .hstack, .zstack, .scroll, .grid, .section, .chart: true
-            case .tabs, .sidebar, .tab, .disclosure, .table: true
+            case .vstack, .hstack, .zstack, .scroll, .grid, .section, .chart, .hsplit, .vsplit: true
+            case .tabs, .sidebar, .tab, .disclosure, .popover, .table: true
             default: false
             }
         }
@@ -116,7 +116,8 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
     var points: [AppletChartPoint] = []
     /// A chart's own series colours, in order, when the script chose them.
     var palette: [String] = []
-    /// A chart's colour for a series the script named outright.
+    /// A chart's colour for a series the script named outright, or a table column's colour for a
+    /// cell value.
     var tints: [String: String] = [:]
     /// Explicit axis ticks and grid lines in the chart's resolved axis types.
     var chartAxisValues: [String: [AppletChartValue]] = [:]
@@ -157,6 +158,8 @@ nonisolated struct AppletTableRow: Identifiable, Hashable, Sendable {
     var key: AppletValue
     /// `.null` where the data had no value.
     var cells: [AppletValue]
+    /// The second line under each cell, for the columns that name a `subtitle` field; `.null` elsewhere.
+    var subtitles: [AppletValue] = []
 }
 
 /// One value on a chart axis.

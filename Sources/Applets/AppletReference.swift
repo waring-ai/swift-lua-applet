@@ -14,6 +14,10 @@ public nonisolated enum AppletReference {
         ```lua
         local settings = fs.read_json("settings.json") or { resolution = 128 }
 
+        function on_load()                      -- optional; runs once the script has loaded, as a handler
+          State.opened = (State.opened or 0) + 1
+        end
+
         function render()                       -- required; runs after load, after every handler, and when files change
           local runs = fs.read_csv("results/runs.csv") or {}
           return ui.vstack{ padding = 16, spacing = 12, align = "leading",
@@ -53,23 +57,26 @@ public nonisolated enum AppletReference {
 
         | Kind | Main text | Settings |
         |---|---|---|
-        | `vstack`, `hstack`, `zstack` | | `spacing`, `align` (`leading`, `center`, `trailing`, `top`, `bottom`) |
-        | `scroll` | | `axis` (`vertical`, `horizontal`) |
+        | `vstack`, `hstack`, `zstack` | | `spacing`, `align` (`leading`, `center`, `trailing`, `top`, `bottom`); `scroll = false` on the root |
+        | `scroll` | | `axis` (`vertical`, `horizontal`), `anchor` (`bottom`, `trailing`) |
+        | `hsplit`, `vsplit` | | panes as children, divided by bars the person drags |
         | `grid` | | `columns` (a count, or widths such as `"200 1fr 2fr"`), `spacing`; a child takes `span` |
         | `section` | | `title` |
         | `tabs`, `sidebar` | | `ui.tab` children; `value`, `on_change`; `style` (`bar`, `segmented`) on tabs, `sidebar_width` on a sidebar |
-        | `tab` | title | `symbol`, `badge`, `value`, `group`, `spacing` |
+        | `tab` | title | `symbol`, `badge`, `value`, `group`, `spacing`, `scroll = false` |
         | `disclosure` | title | `symbol`, `value` (true starts it open), `spacing`, `on_change` |
         | `table` | | `ui.column` children; `data`, `key`, `selectable`, `value`, `empty`, `on_change` |
-        | `column` | header | `field`, `width`, `align`, `mono`, `color` |
+        | `column` | header | `field`, `width`, `align`, `mono`, `color`, `subtitle`, `style` (`badge`), `colors`, `symbol`, `on_tap` |
         | `spacer` | | `min` |
         | `divider` | | |
         | `text` | the text | `font` (`title`, `headline`, `body`, `caption`), `size`, `weight` (`regular`, `medium`, `semibold`, `bold`), `mono`, `selectable`, `lines` |
         | `canvas` | | `on_frame`, `interactive`, `texture` or `shader`, `vertices`, `value`, `animated`, `height` (see Native Metal module and Metal canvas) |
         | `image` | SF Symbol name | `size` |
         | `progress` | | `value` 0 to 1; omit for a spinner |
-        | `badge` | the text | |
+        | `badge` | the text | `color` |
         | `button` | title | `symbol`, `style` (`default`, `prominent`, `plain`, `destructive`), `on_tap` |
+        | `menu` | title | `symbol`, `style` (`default`, `plain`); `ui.button`, `ui.divider` and `ui.menu` children |
+        | `popover` | button title | `symbol`, `style`, `value`, `edge` (`top`, `bottom`, `leading`, `trailing`), `popover_width`, `spacing`, `on_change`; content as children |
         | `textfield` | label | `placeholder`, `value`, `on_change`, `on_submit` |
         | `texteditor` | | `value`, `min_height`, `on_change` |
         | `toggle` | label | `value`, `on_change` |
@@ -80,8 +87,12 @@ public nonisolated enum AppletReference {
 
         Every element also takes:
 
-        - `id`, `hidden`, `disabled`, `opacity`, `color` and `help` (a tooltip).
-        - Size: `width`, `height`, `min_width`, `min_height`, and `max_width`, `max_height` (a number or `"fill"`).
+        - `id`, `hidden`, `disabled`, `opacity`, `color` and `help` (a tooltip). `color` tints progress bars and
+          other tinted controls too.
+        - `control_size` (`mini`, `small`, `regular`, `large`) sizes the controls in the element and inside it, so
+          one setting on a toolbar's stack sizes all its buttons.
+        - Size: `width`, `height`, `min_width`, `min_height`, `ideal_width`, `ideal_height`, and `max_width`,
+          `max_height` (a number or `"fill"`).
           With more room than it needs an element sits at the leading edge (a container at the top too);
           `align` (`center`, `trailing`, `top`, `bottom`) moves it.
         - Padding: `padding`, or per axis `padding_x`, `padding_y`, or per side `padding_top`, `padding_bottom`,
@@ -134,14 +145,29 @@ public nonisolated enum AppletReference {
           on the container to choose the starting tab. A tab lays its children out as a vstack. Its content starts
           12 points below the bar, or 16 from the sidebar, unless the tab sets padding of its own. As the root
           element, or with a `height`, tabs and a sidebar stay in place while what they show scrolls.
+        - **Pinned header.** The interface scrolls as a whole unless its root is a scroll view, tabs, a sidebar or a
+          split. A root stack with `scroll = false` stays put instead: give the child that should take the rest of
+          the height `max_height = "fill"`. Tabs with `max_height = "fill"` keep their bar in place, and a tab with
+          `scroll = false` leaves scrolling to what it holds, such as a split.
+        - **Splits.** `ui.hsplit` puts its children side by side and `ui.vsplit` one above another, with a bar
+          between each that the person drags. A pane's `min_width`, `ideal_width` and `max_width` (or heights in a
+          vsplit) bound it. A split needs a height: use it as the root, in a `scroll = false` tab, or give it one.
         - **Disclosure.** `ui.disclosure{ "Title", ... }` hides its children until the person opens it. `ui.get(id)`
           is true while it is open.
+        - **Menu.** `ui.menu{ "More", ui.button{ "Suspend", on_tap = suspend }, ui.divider{}, ... }` lists actions
+          under a button. `style = "destructive"` on an item marks it.
+        - **Popover.** `ui.popover{ "Add fault", id = "fault", ... }` is a button that opens its children in a panel
+          beside it. `ui.get(id)` is true while it is open; `ui.set(id, false)` in a handler closes it, as after
+          a form is submitted.
         - **Table.** `data` is a list of rows, as `fs.read_csv` returns. Each `ui.column{ "Header", field = "name" }` shows
           one field (the header is the field when `field` is left out). Columns of numbers align right; `align`,
           a fixed `width`, `mono` and `color` change a column. With `selectable = true`, `ui.get(id)` is the picked
           row's value in the table's `key` field (its position from 1 when there is no `key`), or `nil`. A table shows
           12 rows and then scrolls; `height` changes that, and `empty = "No orders yet"` is what it says with no rows.
           A table takes 1,000 rows and an interface 20,000 cells.
+        - **Table cells.** `subtitle = "field"` adds a smaller second line from another field. `style = "badge"`
+          draws each value as a capsule. `colors = { Deployed = "ok", FAULT = "bad" }` colours a cell by its value.
+          A column with a `symbol` and an `on_tap` is a button in each row; `on_tap(key)` gets the row's key.
         - Showing another tab, picking a row and opening a disclosure each render the applet again, after
           `on_change(value)` if there is one, so `render()` can read them with `ui.get` and build only what shows.
 
@@ -595,6 +621,30 @@ public nonisolated enum AppletReference {
         `on_tap()`, `on_change(value)`, `on_submit(value)`. Text and slider changes arrive a moment after the person
         stops typing or dragging.
 
+        - A global `on_load()` runs after the script's top level each time the script starts, including after it is
+          edited. It is a handler, so it may start runs and write files.
+        - `timer.every(seconds, fn)` calls `fn` as a handler every so often (at least 1 second apart, at most 16
+          timers) and returns an id for `timer.cancel(id)`. Start timers at the top level, in `on_load` or in a
+          handler, not in `render()`. A tick waits while the last one is still to run, and the applet renders after
+          each one. Timers do not tick while the applet is off screen.
+
+        ## Runs
+
+        When the host gives the script run functions, such as `shell.run(command, options)`, a handler starts a run
+        and gets its id. Options are `{ timeout = seconds, lane = "name", on_output = function(text, run) ... end,
+        on_done = function(run) ... end }`.
+
+        - Runs in a lane go one at a time, in the order they were asked for; runs in different lanes go side by side.
+          Without a `lane` a run goes in `"default"`. Put polling in its own lane so it does not wait behind a deploy.
+        - `on_output(text, run)` hears what a run printed since it was last called, a few times a second while the
+          run goes, when the host's runner reports output as it comes. `run.output` holds what it printed so far.
+        - `on_done(run)` runs once it ends. `run` has `id`, `state` (`queued`, `running`, `done`, `failed`,
+          `cancelled`), `ok`, `lane`, `output`, `error`, `exit_status`, `timed_out` and times in seconds.
+        - `runs.get(id)`, `runs.list()` (newest first), `runs.last()`, `runs.busy(lane)` (any lane when nil) and
+          `runs.cancel(id)`. At most 8 runs wait or run at once.
+        - A run outlives a reload of the script, but its `on_output` and `on_done` do not. Check `runs.busy(lane)`
+          in `on_load` before starting a run that may still be going.
+
         ## Files
 
         Paths are relative to the project's files, the folder supplied by the host. A path cannot leave that
@@ -650,7 +700,7 @@ public nonisolated enum AppletReference {
 
         Available: base, table, string, math, utf8 and print.
         `require` loads only Lua files of the project's files, as source text.
-        Not available: `io`, `os`, `package`, `load`, coroutines, timers, `__gc`, and any file outside the project;
+        Not available: `io`, `os`, `package`, `load`, coroutines, `__gc`, and any file outside the project;
         the script itself reaches no network.
         Each load, handler and render may run for 2 seconds and 20 million instructions; the script may use 32 MB;
         an interface may have 2,000 elements; a script may be 256 KB.

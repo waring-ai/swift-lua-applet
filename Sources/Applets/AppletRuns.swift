@@ -39,6 +39,25 @@ public nonisolated protocol AppletRunner: Sendable {
     /// Runs `request`, taking no longer than `timeout`. A run that fails, or cannot start, says why in the outcome
     /// rather than throwing. Cancelling the calling task stops the run.
     func run(_ request: AppletRunRequest, timeout: Duration) async -> AppletRunOutcome
+
+    /// Runs `request` as `run(_:timeout:)` does, handing `output` what it prints as it prints it, so the applet
+    /// can show progress before the run ends. The outcome still carries the whole output. The default passes
+    /// nothing until the end.
+    func run(
+        _ request: AppletRunRequest,
+        timeout: Duration,
+        output: @escaping @Sendable (String) -> Void
+    ) async -> AppletRunOutcome
+}
+
+public extension AppletRunner {
+    func run(
+        _ request: AppletRunRequest,
+        timeout: Duration,
+        output: @escaping @Sendable (String) -> Void
+    ) async -> AppletRunOutcome {
+        await run(request, timeout: timeout)
+    }
 }
 
 /// One run an applet asked for, from the moment a handler asked until it ended.
@@ -47,6 +66,8 @@ nonisolated struct AppletRun: Hashable, Sendable {
         case queued, running, done, failed, cancelled
     }
 
+    /// The lane a run goes in when the script names none. Runs in one lane go one at a time; lanes run side by side.
+    static let defaultLane = "default"
     static let defaultTimeout: Duration = .seconds(300)
     static let maximumTimeout: Duration = .seconds(3600)
     /// The most runs that may be waiting or running at once.
@@ -61,7 +82,10 @@ nonisolated struct AppletRun: Hashable, Sendable {
     var id: Int
     var request: AppletRunRequest
     var timeout: Duration
+    var lane = AppletRun.defaultLane
     var state: State = .queued
+    /// What the run has printed so far, while it runs, kept to the end as an outcome's output is.
+    var streamedOutput = ""
     var outcome: AppletRunOutcome?
     var queuedAt = Date()
     var startedAt: Date?
@@ -81,6 +105,8 @@ nonisolated struct AppletRun: Hashable, Sendable {
             "state": .string(state.rawValue),
             "ok": .bool(state == .done),
             "queued": .number(queuedAt.timeIntervalSince1970),
+            "lane": .string(lane),
+            "output": .string(streamedOutput),
         ]
         fields["kind"] = .string(request.function.kind)
         fields[request.function.argument] = .string(request.value)
@@ -103,10 +129,15 @@ nonisolated struct AppletRun: Hashable, Sendable {
 
     /// The outcome kept to the end of its output.
     static func trimmed(_ outcome: AppletRunOutcome) -> AppletRunOutcome {
-        guard outcome.output.count > maxOutputCharacters else { return outcome }
-        var trimmed = outcome
-        trimmed.output = "[... earlier output left out ...]\n" + outcome.output.suffix(maxOutputCharacters)
-        return trimmed
+        var kept = outcome
+        kept.output = trimmed(outcome.output)
+        return kept
+    }
+
+    /// Output kept to its end, where the result and any error are.
+    static func trimmed(_ output: String) -> String {
+        guard output.count > maxOutputCharacters else { return output }
+        return "[... earlier output left out ...]\n" + output.suffix(maxOutputCharacters)
     }
 }
 

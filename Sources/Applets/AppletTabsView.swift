@@ -6,7 +6,7 @@ struct AppletTabsView: View {
     let node: AppletNode
     let session: AppletSession
     /// Whether the element has a height of its own to fill. What it shows then scrolls inside
-    /// it while the tab bar or the sidebar stays put.
+    /// it while the tab bar or the sidebar stays put, unless the tab says `scroll = false`.
     let fills: Bool
     @Environment(\.appletTheme) private var theme
 
@@ -44,7 +44,10 @@ struct AppletTabsView: View {
             let content = AppletNodeView(node: selected, session: session)
                 .padding(selected.props.keys.contains { $0.hasPrefix("padding") } ? EdgeInsets() : inset)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
-            if fills {
+            if fills, selected.props["scroll"] == .bool(false) {
+                // The tab's own split views and scroll views do the scrolling, in all the room it has.
+                content.frame(maxHeight: .infinity, alignment: .topLeading)
+            } else if fills {
                 // A new tab starts at its top.
                 ScrollView(.vertical) { content }.id(selected.id)
             } else {

@@ -37,7 +37,17 @@ public final class AppletSession {
     @ObservationIgnored private var moduleLookups: [String: AppletModules.Lookup] = [:]
     @ObservationIgnored private let runner: (any AppletRunner)?
     @ObservationIgnored private var nextRunID = 1
-    @ObservationIgnored private var currentRun: (id: Int, task: Task<Void, Never>)?
+    /// The run going in each lane.
+    @ObservationIgnored private var currentRuns: [String: (id: Int, task: Task<Void, Never>)] = [:]
+    /// What running runs printed that the script's `on_output` has not been handed yet, by run id.
+    @ObservationIgnored private var pendingOutput: [Int: String] = [:]
+    @ObservationIgnored private var outputFlush: Task<Void, Never>?
+    /// The script's timers, by id.
+    @ObservationIgnored private var timerTasks: [Int: Task<Void, Never>] = [:]
+    /// Timers whose tick is waiting its turn, so a slow script is not handed a pile of them.
+    @ObservationIgnored private var queuedTicks: Set<Int> = []
+    /// Whether timers tick. The view turns them off while it is off screen.
+    @ObservationIgnored private var timersActive = true
     private(set) var runtime: AppletRuntime?
     private(set) var frameRevision = 0
     @ObservationIgnored private var started = false
@@ -125,6 +135,7 @@ public final class AppletSession {
         for key in Array(pendingPlotUpdates.keys) { cancelPlotUpdates(key) }
         started = true
         await enqueue { [self] in
+            stopTimers()
             runtime?.shutdown()
             runtime = nil
             log = []
@@ -178,13 +189,23 @@ public final class AppletSession {
         pendingChanges.values.forEach { $0.cancel() }
         pendingChanges = [:]
         for key in Array(pendingPlotUpdates.keys) { cancelPlotUpdates(key) }
+        stopTimers()
+        outputFlush?.cancel()
+        outputFlush = nil
+        pendingOutput = [:]
         runtime?.shutdown()
         runtime = nil
         for id in runs.keys where runs[id]?.state == .queued {
             runs[id]?.state = .cancelled
             runs[id]?.finishedAt = Date()
         }
-        currentRun?.task.cancel()
+        currentRuns.values.forEach { $0.task.cancel() }
+    }
+
+    /// Lets the script's timers tick, or holds them, as when the applet is off screen. A held timer ticks again
+    /// at its next interval once let go.
+    public func setTimersActive(_ isActive: Bool) {
+        timersActive = isActive
     }
 
     // MARK: - Running
@@ -244,13 +265,19 @@ public final class AppletSession {
     }
 
     private func enqueue(_ work: @escaping @MainActor () async -> Void) async {
+        await schedule(work).value
+    }
+
+    /// Puts `work` after everything already asked for. The place in line is taken now, before this returns.
+    @discardableResult
+    private func schedule(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
         let previous = tail
         let task = Task { @MainActor in
             await previous?.value
             await work()
         }
         tail = task
-        await task.value
+        return task
     }
 
     private func apply(_ step: AppletStep) {
@@ -273,7 +300,12 @@ public final class AppletSession {
         }
         problem = step.problem
         log = Array((log + step.log).suffix(AppletRuntime.maxLogLines))
-        if step.isDead { runtime = nil }
+        if step.isDead {
+            runtime = nil
+            stopTimers()
+        } else if let timers = step.timers {
+            setTimers(timers)
+        }
         takeRuns(from: step)
     }
 
@@ -299,7 +331,7 @@ public final class AppletSession {
         guard let run = runs[id], !run.isFinished else { return }
         if run.state == .running {
             // The run's task reports the outcome once the runner has stopped it.
-            if currentRun?.id == id { currentRun?.task.cancel() }
+            if let current = currentRuns[run.lane], current.id == id { current.task.cancel() }
             return
         }
         runs[id]?.state = .cancelled
@@ -307,30 +339,73 @@ public final class AppletSession {
         runFinished(id)
     }
 
-    /// Starts the oldest waiting run when none is running. Runs go one at a time, in the order they were asked for.
+    /// Starts the oldest waiting run of each lane that has none running. Runs in a lane go one at a time, in the
+    /// order they were asked for; lanes run side by side.
     private func startNextRun() {
-        guard currentRun == nil, runtime != nil,
-              let next = runs.values.filter({ $0.state == .queued }).min(by: { $0.id < $1.id })
-        else {
-            return
+        guard runtime != nil else { return }
+        let waiting = runs.values.filter { $0.state == .queued }.sorted { $0.id < $1.id }
+        var started = false
+        for next in waiting where currentRuns[next.lane] == nil {
+            start(next)
+            started = true
         }
-        let id = next.id
+        // Draw again so the script sees the runs as running.
+        if started { refresh() }
+    }
+
+    private func start(_ run: AppletRun) {
+        let id = run.id
         runs[id]?.state = .running
         runs[id]?.startedAt = Date()
         let runner = runner
         let task = Task { [weak self] in
-            let outcome = await runner?.run(next.request, timeout: next.timeout)
+            let (chunks, sink) = AsyncStream.makeStream(of: String.self)
+            let reader = Task { @MainActor [weak self] in
+                for await chunk in chunks { self?.receive(chunk, fromRun: id) }
+            }
+            let outcome = await runner?.run(run.request, timeout: run.timeout) { sink.yield($0) }
                 ?? AppletRunOutcome(error: "Nothing runs what this applet asks for here.")
+            // Everything printed reaches the script before it hears that the run ended.
+            sink.finish()
+            await reader.value
             let wasCancelled = Task.isCancelled
             self?.complete(id, with: outcome, wasCancelled: wasCancelled)
         }
-        currentRun = (id, task)
-        // Draw again so the script sees the run as running.
-        refresh()
+        currentRuns[run.lane] = (id, task)
+    }
+
+    /// Keeps what a running run printed, and hands it to the script's `on_output` a moment later, together with
+    /// whatever else is printed meanwhile, so a chatty run does not render the applet once per line.
+    private func receive(_ chunk: String, fromRun id: Int) {
+        guard let run = runs[id], run.state == .running else { return }
+        runs[id]?.streamedOutput = AppletRun.trimmed(run.streamedOutput + chunk)
+        pendingOutput[id] = AppletRun.trimmed((pendingOutput[id] ?? "") + chunk)
+        guard outputFlush == nil else { return }
+        outputFlush = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled else { return }
+            self?.flushOutput()
+        }
+    }
+
+    private func flushOutput() {
+        outputFlush?.cancel()
+        outputFlush = nil
+        guard !pendingOutput.isEmpty else { return }
+        let chunks = pendingOutput
+        pendingOutput = [:]
+        schedule { [self] in
+            guard let runtime else { return }
+            apply(await runtime.output(chunks, values: values, runs: runSnapshot))
+        }
     }
 
     private func complete(_ id: Int, with outcome: AppletRunOutcome, wasCancelled: Bool) {
-        if currentRun?.id == id { currentRun = nil }
+        if let lane = runs[id]?.lane, currentRuns[lane]?.id == id { currentRuns[lane] = nil }
+        if pendingOutput[id] != nil { flushOutput() }
+        var outcome = outcome
+        // A runner that streamed may leave the whole output to what it streamed.
+        if outcome.output.isEmpty, let run = runs[id] { outcome.output = run.streamedOutput }
         runs[id]?.outcome = AppletRun.trimmed(outcome)
         runs[id]?.state = wasCancelled ? .cancelled : outcome.succeeded ? .done : .failed
         runs[id]?.finishedAt = Date()
@@ -344,12 +419,45 @@ public final class AppletSession {
         for old in finished.dropFirst(AppletRun.maxFinished) where old.id != id {
             runs[old.id] = nil
         }
-        Task {
-            await enqueue { [self] in
-                guard let runtime else { return }
-                apply(await runtime.finish(run: id, values: values, runs: runSnapshot))
+        schedule { [self] in
+            guard let runtime else { return }
+            apply(await runtime.finish(run: id, values: values, runs: runSnapshot))
+        }
+    }
+
+    // MARK: - Timers
+
+    /// Starts the timers the script now keeps and stops the ones it let go, leaving the rest ticking as they were.
+    private func setTimers(_ timers: [Int: Double]) {
+        for (id, task) in timerTasks where timers[id] == nil {
+            task.cancel()
+            timerTasks[id] = nil
+        }
+        for (id, seconds) in timers where timerTasks[id] == nil {
+            timerTasks[id] = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(seconds))
+                    guard !Task.isCancelled, let self else { return }
+                    tick(id)
+                }
             }
         }
+    }
+
+    private func tick(_ id: Int) {
+        guard timersActive, runtime != nil, !queuedTicks.contains(id) else { return }
+        queuedTicks.insert(id)
+        schedule { [self] in
+            queuedTicks.remove(id)
+            guard let runtime, timerTasks[id] != nil else { return }
+            apply(await runtime.tick(timer: id, values: values, runs: runSnapshot))
+        }
+    }
+
+    private func stopTimers() {
+        timerTasks.values.forEach { $0.cancel() }
+        timerTasks = [:]
+        queuedTicks = []
     }
 
     // MARK: - Controls
@@ -423,9 +531,10 @@ public final class AppletSession {
         plotUpdates[id] = nil
     }
 
-    func tap(_ node: AppletNode) {
+    /// The person clicked `node`. A table's button column hands over the key of the row it was clicked in.
+    func tap(_ node: AppletNode, value: AppletValue = .null) {
         guard node.handlers.contains("tap") else { return }
-        Task { await send(AppletEvent(elementID: node.id, name: "tap")) }
+        Task { await send(AppletEvent(elementID: node.id, name: "tap", value: value)) }
     }
 
     func submit(_ node: AppletNode) {
