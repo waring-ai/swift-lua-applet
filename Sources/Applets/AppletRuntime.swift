@@ -979,8 +979,13 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             node.textLines = (table.fields["lines"]?.tableValue?.array ?? []).map { line in
                 let text = line.stringValue ?? ""
                 guard text.utf8.count > limit else { return text }
-                let clipped = text.prefix(limit)
-                return clipped.endIndex == text.endIndex ? text : String(clipped) + "…"
+                // Cut at the last whole character within the limit, counted in bytes as the reference says.
+                var bytes = 0
+                let clipped = text.prefix { character in
+                    bytes += character.utf8.count
+                    return bytes <= limit
+                }
+                return String(clipped) + "…"
             }
         }
         if kind == .column {

@@ -37,6 +37,15 @@ nonisolated struct AppletShortcut: Hashable, Sendable {
 
     private static let keyAliases: [String: NamedKey] = ["esc": .escape, "enter": .return, "backspace": .delete]
 
+    /// The standard commands of the app around the applet. A button in its window would take them from the app's
+    /// menus, so Quit, Close, Copy and the rest would run the script instead.
+    private static let reserved: [String: Self] = [
+        "Quit": .command("q"), "Close": .command("w"), "Hide": .command("h"), "Minimize": .command("m"),
+        "Settings": .command(","), "Undo": .command("z"), "Redo": .command("z", also: .shift),
+        "Cut": .command("x"), "Copy": .command("c"), "Paste": .command("v"), "Select All": .command("a"),
+        "Hide Others": .command("h", also: .option), "Cycle Windows": .command("`"),
+    ]
+
     var key: Key
     var modifiers: Set<Modifier>
 
@@ -81,6 +90,21 @@ nonisolated struct AppletShortcut: Hashable, Sendable {
             )
         }
         self.modifiers = modifiers
+        if let command = Self.reserved.first(where: { $0.value == self })?.key {
+            throw LuaError(
+                kind: .host,
+                message: "\(what) is the app's \(command) command; pick another key or add a modifier"
+            )
+        }
+    }
+
+    private init(key: Key, modifiers: Set<Modifier>) {
+        self.key = key
+        self.modifiers = modifiers
+    }
+
+    private static func command(_ character: Character, also modifier: Modifier? = nil) -> Self {
+        Self(key: .character(character), modifiers: Set([.command] + [modifier].compactMap(\.self)))
     }
 
     private static func isCharacterKey(_ character: Character) -> Bool {

@@ -15,9 +15,12 @@ struct AppletNumberField: View {
             .focused($isFocused)
             .modifier(AppletFocusTrigger(node: node, session: session, isFocused: $isFocused))
             .onAppear { text = shown }
-            // Set by the script or by a clear button. While the person types, their text stays as it is.
+            // Set by the script or by a clear button. While the person types, their text stays as it is unless it
+            // now reads as another number, or none, so finishing does not write the old number back.
             .onChange(of: session.value(for: node)) {
-                if !isFocused { text = shown }
+                if !isFocused || AppletNumberEntry.number(from: text) != session.value(for: node).number {
+                    text = shown
+                }
             }
             .onChange(of: text) { take(text) }
             .onChange(of: isFocused) {

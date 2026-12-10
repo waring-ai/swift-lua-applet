@@ -36,6 +36,55 @@ struct AppletInteractionTests {
         session.stop()
     }
 
+    @Test func hoverHandsTheScriptOneChangeAtATimeWhateverThePointerCrosses() async throws {
+        let throttle = AppletHoverThrottle()
+        var heard: [String] = []
+        var running = 0
+        var mostAtOnce = 0
+        let deliver: @MainActor (String, Bool) async -> Void = { id, inside in
+            running += 1
+            mostAtOnce = max(mostAtOnce, running)
+            heard.append("\(id)=\(inside)")
+            try? await Task.sleep(for: .milliseconds(30))
+            running -= 1
+        }
+
+        throttle.update("row1", inside: true, deliver: deliver)
+        try await settled { heard == ["row1=true"] }
+        // The pointer leaves for row 2 and settles there, while it crosses rows 3 to 50 for no time at all.
+        throttle.update("row1", inside: false, deliver: deliver)
+        throttle.update("row2", inside: true, deliver: deliver)
+        for row in 3...50 {
+            throttle.update("row\(row)", inside: true, deliver: deliver)
+            throttle.update("row\(row)", inside: false, deliver: deliver)
+        }
+        try await settled { heard.count == 3 }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(heard == ["row1=true", "row1=false", "row2=true"])
+        #expect(mostAtOnce == 1)
+        throttle.cancel()
+    }
+
+    @Test func pointerSettingsWhereNothingDrawsThemFailTheRender() async throws {
+        let scripts = [
+            ("ui.table{ data = {}, ui.column{ \"N\", id = \"n\", field = \"n\", on_hover = function() end } }",
+             "on_hover on 'n' does not apply: ui.column is drawn by its ui.table"),
+            ("ui.controlgroup{ ui.button{ \"Play\", id = \"play\", on_hover = function() end } }",
+             "on_hover on 'play' does not apply: ui.button is drawn by its ui.controlgroup"),
+            ("ui.menu{ \"More\", ui.button{ \"Go\", id = \"go\", context_menu = {} } }",
+             "context_menu on 'go' does not apply: ui.button is drawn by its ui.menu"),
+            ("ui.labeled{ \"Host\", id = \"host\", on_tap = function() end, ui.text{ \"x\" } }",
+             "on_tap on 'host' does not apply to ui.labeled"),
+            ("ui.form{ ui.section{ \"A\", id = \"a\", on_tap = function() end } }",
+             "on_tap on 'a' does not apply to ui.section"),
+        ]
+        for (element, message) in scripts {
+            let session = try await load("function render() return \(element) end")
+            #expect(session.problem?.message.contains(message) == true, "\(element)")
+            session.stop()
+        }
+    }
+
     @Test func passingStraightOverAnElementSendsNothing() async throws {
         let session = try await load("""
             count = 0
@@ -173,6 +222,18 @@ struct AppletInteractionTests {
         session.stop()
     }
 
+    @Test func scrollToWithoutAnIdFailsTheHandler() async throws {
+        let session = try await load("""
+            function render()
+              return ui.button{ "Go", id = "go", on_tap = function() ui.scroll_to(nil) end }
+            end
+            """)
+        await session.send(AppletEvent(elementID: "go", name: "tap"))
+        #expect(session.problem?.message.contains("ui.scroll_to needs the id of an element") == true)
+        #expect(session.scrollRequest == nil)
+        session.stop()
+    }
+
     @Test func scrollToFailsInsideRender() async throws {
         let session = try await load("""
             function render()
@@ -198,6 +259,7 @@ struct AppletInteractionTests {
                 ui.lines{ id = "numbers", data = { 1, 2.5 } },
                 ui.lines{ id = "empty", empty = "Nothing yet" },
                 ui.lines{ id = "wide", data = { string.rep("x", 3000) } },
+                ui.lines{ id = "wide_cjk", data = { string.rep("字", 1500) } },
               }
             end
             """)
@@ -212,6 +274,10 @@ struct AppletInteractionTests {
         let wide = try #require(session.node("wide")?.textLines.first)
         #expect(wide.count == AppletLinesView.maxLineLength + 1)
         #expect(wide.hasSuffix("…"))
+        // The cap counts bytes: 1,500 three-byte characters are cut to the 666 that fit in 2,000.
+        let wideCJK = try #require(session.node("wide_cjk")?.textLines.first)
+        #expect(wideCJK.count == AppletLinesView.maxLineLength / 3 + 1)
+        #expect(wideCJK.dropLast().utf8.count <= AppletLinesView.maxLineLength)
         #expect(session.outline.contains("lines #log lines=10000 last=\"line 12000\""))
         session.stop()
     }

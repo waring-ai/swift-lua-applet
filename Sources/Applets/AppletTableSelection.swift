@@ -49,6 +49,8 @@ nonisolated struct AppletTableSelection: Sendable {
         default: [value]
         }
         guard !keys.isEmpty else { return [] }
-        return Set(rows.flattened.filter { keys.contains($0.key) }.map(\.id))
+        // A set, so a long list of keys from `ui.set` costs one lookup a row rather than a scan of the list.
+        let wanted = Set(keys)
+        return Set(rows.flattened.filter { wanted.contains($0.key) }.map(\.id))
     }
 }

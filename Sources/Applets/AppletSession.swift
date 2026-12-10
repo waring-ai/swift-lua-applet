@@ -36,6 +36,8 @@ public final class AppletSession {
     /// The text field or editor a handler asked to focus, until it has.
     private(set) var focusRequest: AppletFocusRequest?
     @ObservationIgnored private var nextFocusSerial = 1
+    /// How many times the script has been loaded, which a confirmation notes so it cannot outlive its script.
+    @ObservationIgnored private var loadCount = 0
     /// The columns the person hid and moved in each customizable table, kept while the session lives.
     let tableColumns = AppletTableColumns()
 
@@ -146,8 +148,11 @@ public final class AppletSession {
     public func reload() async {
         for key in Array(pendingPlotUpdates.keys) { cancelPlotUpdates(key) }
         hovers.cancel()
+        confirmation = nil
         started = true
         await enqueue { [self] in
+            loadCount += 1
+            confirmation = nil
             stopTimers()
             runtime?.shutdown()
             runtime = nil
@@ -203,6 +208,7 @@ public final class AppletSession {
         pendingChanges = [:]
         for key in Array(pendingPlotUpdates.keys) { cancelPlotUpdates(key) }
         hovers.cancel()
+        confirmation = nil
         stopTimers()
         outputFlush?.cancel()
         outputFlush = nil
@@ -312,6 +318,7 @@ public final class AppletSession {
             let live = Set(nodes.filter(\.kind.holdsValue).map(\.id)).union(positions).union(cameraIDs)
                 .union(nodes.compactMap(AppletTableSort.valueID))
             values = values.filter { live.contains($0.key) }
+            if let confirmation, !confirmation.isAsked(in: tree) { self.confirmation = nil }
         }
         if let target = step.scrollTarget, let tree {
             // An id the interface does not have scrolls nowhere, as SwiftUI would.
@@ -566,7 +573,8 @@ public final class AppletSession {
     func tap(_ node: AppletNode, value: AppletValue = .null) {
         guard node.handlers.contains("tap") else { return }
         let event = AppletEvent(elementID: node.id, name: "tap", value: value)
-        if let confirmation = AppletConfirmation(node, event: event) {
+        if var confirmation = AppletConfirmation(node, event: event) {
+            confirmation.load = loadCount
             self.confirmation = confirmation
             return
         }
@@ -576,8 +584,8 @@ public final class AppletSession {
     /// The pointer moved into or out of `node`. Its `on_hover` hears where the pointer settled, not every crossing.
     func hover(_ node: AppletNode, inside: Bool) {
         guard node.handlers.contains("hover") else { return }
-        hovers.update(node.id, inside: inside) { [weak self] inside in
-            await self?.send(AppletEvent(elementID: node.id, name: "hover", value: .bool(inside)))
+        hovers.update(node.id, inside: inside) { [weak self] id, inside in
+            await self?.send(AppletEvent(elementID: id, name: "hover", value: .bool(inside)))
         }
     }
 
@@ -588,10 +596,14 @@ public final class AppletSession {
 
     // MARK: - Confirmations, alerts and focus
 
-    /// The person went ahead with `confirmation`: its handler runs.
+    /// The person went ahead with `confirmation`: its handler runs, unless the script has started over or drawn
+    /// another element in its place since it asked, by the time the handler's turn comes.
     func confirm(_ confirmation: AppletConfirmation) async {
         if self.confirmation == confirmation { self.confirmation = nil }
-        await send(confirmation.event)
+        await enqueue { [self] in
+            guard let runtime, let tree, confirmation.load == loadCount, confirmation.isAsked(in: tree) else { return }
+            apply(await runtime.step(confirmation.event, values: values, runs: runSnapshot))
+        }
     }
 
     /// The person turned the question down, or it closed: the handler does not run.

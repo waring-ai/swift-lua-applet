@@ -214,6 +214,66 @@ struct AppletTableTests {
         session.stop()
     }
 
+    @Test func aRowMenuMustBeAList() async throws {
+        let folder = try TemporaryFolder()
+        let script = try folder.write("""
+            function render()
+              return ui.table{ id = "t", data = {}, row_menu = ui.button{ "Remove", on_tap = function() end },
+                ui.column{ "N", field = "n" } }
+            end
+            """, to: "Applets/Main.lua")
+        let session = AppletSession(script: script, files: folder.url)
+        await session.reload()
+        #expect(session.problem?.message.contains("row_menu on 't' must be a list such as") == true)
+        session.stop()
+
+        let strings = try folder.write("""
+            function render()
+              return ui.table{ id = "t", data = {}, row_menu = { "Remove" }, ui.column{ "N", field = "n" } }
+            end
+            """, to: "Applets/Strings.lua")
+        let other = AppletSession(script: strings, files: folder.url)
+        await other.reload()
+        #expect(other.problem?.message.contains("row_menu on 't' holds only ui.button") == true)
+        other.stop()
+    }
+
+    @Test func aSortNoColumnSortsByIsNoSort() async throws {
+        let folder = try TemporaryFolder()
+        let script = try folder.write("""
+            local files = { { name = "b", size = 2 }, { name = "a", size = 10 } }
+            function render()
+              local function describe(id)
+                local sort = ui.sort(id)
+                return sort and (sort.field .. (sort.ascending and " up" or " down")) or "none"
+              end
+              return ui.vstack{
+                ui.table{ id = "plain", data = files, sort = "size", ui.column{ "Size", field = "size" } },
+                ui.table{ id = "unknown", data = files, sortable = true, sort = "date",
+                  ui.column{ "Size", field = "size" } },
+                ui.table{ id = "off", data = files, sortable = true, sort = "size",
+                  ui.column{ "Size", field = "size", sortable = false } },
+                ui.table{ id = "on", data = files, sort = "size",
+                  ui.column{ "Size", field = "size", sortable = true } },
+                ui.text{ describe("plain") .. "," .. describe("unknown") .. "," .. describe("off") .. ","
+                  .. describe("on"), id = "sorts" },
+              }
+            end
+            """, to: "Applets/Main.lua")
+        let session = AppletSession(script: script, files: folder.url)
+        await session.reload()
+        #expect(session.problem == nil)
+        session.refresh()
+        try await settled { session.node("sorts")?.string("label") == "none,none,none,size up" }
+
+        // A pick on a column that does not sort is ignored by the table, and so by ui.sort.
+        let plain = try #require(session.node("plain"))
+        session.setTableSort(.list([.string("size"), .bool(false)]), for: plain)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(session.node("sorts")?.string("label") == "none,none,none,size up")
+        session.stop()
+    }
+
     @Test func aRowMenuHoldsOnlyActions() async throws {
         let folder = try TemporaryFolder()
         let script = try folder.write("""

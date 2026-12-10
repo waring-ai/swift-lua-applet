@@ -14,6 +14,8 @@ nonisolated enum AppletPrelude {
         local frames = {}
         local handlers = {}
         local elements = {}
+        -- The fields each table can sort by, by table id, as the table sorts them in AppletTableSort.
+        local sortFields = {}
 
         local kinds = {
           "vstack", "hstack", "zstack", "scroll", "grid", "section", "spacer", "divider", "hsplit", "vsplit",
@@ -31,6 +33,13 @@ nonisolated enum AppletPrelude {
         local homes = { tab = "ui.tabs{ ... } or ui.sidebar{ ... }", column = "ui.table{ ... }" }
         -- A menu lists actions: buttons, the dividers between them, and menus within it.
         local menuItems = { button = true, divider = true, menu = true }
+        -- What on_tap makes clickable besides the buttons and button columns that are clickable already; the
+        -- kinds AppletNode.Kind.takesTapGesture names.
+        local tapTargets = {
+          vstack = true, hstack = true, zstack = true, grid = true, section = true, text = true, image = true,
+          badge = true, progress = true, lines = true, gauge = true, shape = true, groupbox = true,
+          button = true, column = true,
+        }
         -- A control group joins buttons and menus into one control.
         local groupItems = { button = true, menu = true }
         local events = { on_tap = "tap", on_change = "change", on_submit = "submit", on_hover = "hover" }
@@ -59,6 +68,7 @@ nonisolated enum AppletPrelude {
 
         -- Scrolls the nearest scroll view around element id once the handler has finished and the applet has rendered.
         function ui.scroll_to(id, anchor)
+          if id == nil then error("ui.scroll_to needs the id of an element", 2) end
           host.scroll_to(tostring(id), anchor)
         end
 
@@ -79,13 +89,20 @@ nonisolated enum AppletPrelude {
 
         -- A table's sort is kept by the host under a name no script id can take, as { field, ascending }; before the
         -- person picks one it is the table's own `sort` setting.
+        -- Only a sort on a field a column of the table sorts by counts, since the table shows no other.
         function ui.sort(id)
           id = tostring(id)
+          local fields, element = sortFields[id], elements[id]
+          if fields == nil or element == nil then return nil end
+          local field, ascending
           local sort = host.get("_sort:" .. id)
-          if sort ~= nil then return { field = sort[1], ascending = sort[2] } end
-          local element = elements[id]
-          if element == nil or element.kind ~= "table" or type(element.sort) ~= "string" then return nil end
-          return { field = element.sort, ascending = element.sort_order ~= "descending" }
+          if type(sort) == "table" then
+            field, ascending = sort[1], sort[2] ~= false
+          else
+            field, ascending = element.sort, element.sort_order ~= "descending"
+          end
+          if type(field) ~= "string" or not fields[field] then return nil end
+          return { field = field, ascending = ascending }
         end
 
         function ui.element(id)
@@ -316,10 +333,17 @@ nonisolated enum AppletPrelude {
           if nested ~= nil and type(nested) ~= "string" then
             error("children on '" .. id .. "' must name the field of its rows that holds their child rows", 0)
           end
-          local fields, subtitles = {}, {}
+          local fields, subtitles, sortable = {}, {}, {}
           for position, column in ipairs(node.children) do
             local field = column.props.field
             if field == nil then field = column.props.label end
+            local wanted = column.props.sortable
+            if type(wanted) ~= "boolean" then wanted = node.props.sortable == true end
+            local isButton = false
+            if column.props.field == nil and column.props.symbol ~= nil then
+              for _, event in ipairs(column.handlers) do isButton = isButton or event == "tap" end
+            end
+            if wanted and not isButton and type(field) == "string" and field ~= "" then sortable[field] = true end
             -- A column of buttons shows no field of its own.
             if field == nil and column.props.symbol ~= nil then field = false end
             if field ~= false and type(field) ~= "string" then
@@ -376,6 +400,7 @@ nonisolated enum AppletPrelude {
           state.cells = state.cells + count * #fields
           if state.cells > 20000 then error("the interface shows more than 20000 table cells", 0) end
           node.keys, node.parents = keys, parents
+          state.sorts[id] = sortable
         end
 
         -- A log or any long run of text: the lines of a list, or of text split at its line breaks. Lines are counted
@@ -490,6 +515,10 @@ nonisolated enum AppletPrelude {
           elseif parent == "context_menu" and not menuItems[kind] then
             error("context_menu holds only ui.button, ui.divider and ui.menu, not ui." .. kind, 0)
           end
+          -- Columns, menu items, a control group's items and a form's sections are drawn by what holds them, without
+          -- the pointer handling and context menu an element drawn on its own has.
+          local drawnByHolder = kind == "column" or parent == "menu" or parent == "context_menu"
+            or parent == "controlgroup" or (parent == "form" and kind == "section")
           local data, fn, rowMenu
           local id = rawget(spec, "id")
           if id == nil then
@@ -509,6 +538,16 @@ nonisolated enum AppletPrelude {
             if math.type(key) == "integer" then
               if key > last then last = key end
             elseif type(key) == "string" and key ~= "_kind" and key ~= "id" then
+              if (key == "on_hover" or key == "context_menu") and drawnByHolder then
+                local holder = parent == "context_menu" and "a context_menu" or "its ui." .. parent
+                error(key .. " on '" .. id .. "' does not apply: ui." .. kind .. " is drawn by " .. holder, 0)
+              elseif key == "on_tap" and (not tapTargets[kind] or (parent == "form" and kind == "section")) then
+                error("on_tap on '" .. id .. "' does not apply to ui." .. kind .. " here; put it on a ui.button, "
+                  .. "or on a stack, grid, section, text, image, badge or similar element around it", 0)
+              elseif key == "shortcut" and state.inMenuOnElement then
+                error("shortcut on '" .. id .. "' does nothing in a context_menu or row_menu, which only reads keys "
+                  .. "while it is open; put the shortcut on a ui.button", 0)
+              end
               local event = events[key]
               if kind == "chart" then
                 if key == "on_plot_hover" then event = "plot_hover" end
@@ -543,6 +582,8 @@ nonisolated enum AppletPrelude {
                   if math.type(position) == "integer" and position > count then count = position end
                 end
                 node.context_menu = {}
+                local outer = state.inMenuOnElement
+                state.inMenuOnElement = true
                 for position = 1, count do
                   local item = rawget(value, position)
                   if item then
@@ -551,6 +592,7 @@ nonisolated enum AppletPrelude {
                     node.context_menu[index + 1] = normalize(item, itemPath, state, "context_menu")
                   end
                 end
+                state.inMenuOnElement = outer
               elseif key == "confirm" then
                 confirmation(node, value, kind, id)
               elseif key == "options" then
@@ -567,7 +609,9 @@ nonisolated enum AppletPrelude {
               elseif key == "data" and (marks[kind] or kind == "table" or kind == "lines") then
                 data = value
               elseif kind == "table" and key == "row_menu" then
-                if type(value) ~= "table" then error("row_menu on '" .. id .. "' must be a list of ui.button, ui.divider and ui.menu", 0) end
+                if type(value) ~= "table" or rawget(value, "_kind") ~= nil then
+                  error("row_menu on '" .. id .. "' must be a list such as { ui.button{ ... }, ui.divider{} }", 0)
+                end
                 rowMenu = value
               elseif kind == "table" and key == "value" and type(value) == "table" then
                 -- A table that takes several rows starts with the keys of the ones picked.
@@ -649,15 +693,22 @@ nonisolated enum AppletPrelude {
             end
             tabulate(node, data, state)
             -- Row actions follow the columns, so that each column stays where its cells are.
-            for position = 1, rowMenu and #rowMenu or 0 do
+            local count = 0
+            for position in next, rowMenu or {} do
+              if math.type(position) == "integer" and position > count then count = position end
+            end
+            local outer = state.inMenuOnElement
+            state.inMenuOnElement = true
+            for position = 1, count do
               local item = rawget(rowMenu, position)
-              if type(item) == "table" then
-                if not menuItems[rawget(item, "_kind")] then
+              if item ~= nil and item ~= false then
+                if type(item) ~= "table" or not menuItems[rawget(item, "_kind")] then
                   error("row_menu on '" .. id .. "' holds only ui.button, ui.divider and ui.menu", 0)
                 end
                 node.children[#node.children + 1] = normalize(item, path .. ".m" .. position, state, "menu")
               end
             end
+            state.inMenuOnElement = outer
           end
           if kind == "lines" then lineup(node, data, state) end
           return node
@@ -666,11 +717,11 @@ nonisolated enum AppletPrelude {
         function __applet_render()
           local render = rawget(_G, "render")
           if type(render) ~= "function" then error("the script must define a global function render()", 0) end
-          local state = { count = 0, cells = 0, elements = {}, handlers = {}, textures = {}, frames = {} }
+          local state = { count = 0, cells = 0, elements = {}, handlers = {}, textures = {}, frames = {}, sorts = {} }
           local tree = normalize(render(), "0", state)
           frames = state.frames
           __applet_textures = state.textures
-          handlers, elements = state.handlers, state.elements
+          handlers, elements, sortFields = state.handlers, state.elements, state.sorts
           return tree
         end
 

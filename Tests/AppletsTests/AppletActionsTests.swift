@@ -94,6 +94,68 @@ struct AppletActionsTests {
         session.stop()
     }
 
+    @Test func aConfirmationEndsWhenARenderGivesItsElementsIdToAnother() async throws {
+        let session = try await load("""
+            files = { "a.txt", "b.txt", "c.txt", "d.txt" }
+            deleted = "none"
+            ticks = 0
+            function render()
+              local rows = {}
+              for _, f in ipairs(files) do
+                rows[#rows + 1] = ui.button{ "Delete", confirm = "Delete " .. f .. "?",
+                  on_tap = function() deleted = f end }
+              end
+              rows[#rows + 1] = ui.text{ deleted, id = "deleted" }
+              rows[#rows + 1] = ui.button{ "Tick", id = "tick", on_tap = function() ticks = ticks + 1 end }
+              rows[#rows + 1] = ui.button{ "Drop", id = "drop", on_tap = function() table.remove(files, 1) end }
+              return ui.vstack{ table.unpack(rows) }
+            end
+            """)
+        let third = try #require(session.node("_0.2"))
+
+        // A render that changes nothing about the button keeps the question up, and going ahead runs its handler.
+        session.tap(third)
+        await session.send(AppletEvent(elementID: "tick", name: "tap"))
+        let kept = try #require(session.confirmation)
+        await session.confirm(kept)
+        #expect(session.node("deleted")?.string("label") == "c.txt")
+
+        // Once the list has moved up, the id names another file's button: the question goes, and an answer that
+        // was already on its way runs nothing.
+        session.tap(try #require(session.node("_0.2")))
+        let asked = try #require(session.confirmation)
+        #expect(asked.title == "Delete c.txt?")
+        await session.send(AppletEvent(elementID: "drop", name: "tap"))
+        #expect(session.confirmation == nil)
+        await session.confirm(asked)
+        #expect(session.node("deleted")?.string("label") == "c.txt")
+        #expect(session.problem == nil)
+        session.stop()
+    }
+
+    @Test func reloadingTheScriptEndsAConfirmation() async throws {
+        let folder = try TemporaryFolder()
+        let script = try folder.write("""
+            removed = 0
+            function render()
+              return ui.vstack{
+                ui.button{ "Remove", id = "remove", confirm = "Remove?",
+                  on_tap = function() removed = removed + 1 end },
+                ui.text{ tostring(removed), id = "count" },
+              }
+            end
+            """, to: "Applets/Main.lua")
+        let session = AppletSession(script: script, files: folder.url)
+        await session.reload()
+        session.tap(try #require(session.node("remove")))
+        let asked = try #require(session.confirmation)
+        await session.reload()
+        #expect(session.confirmation == nil)
+        await session.confirm(asked)
+        #expect(session.node("count")?.string("label") == "0")
+        session.stop()
+    }
+
     @Test func aMenuItemsConfirmationCarriesItsMessageAndAction() async throws {
         let session = try await load("""
             function render()
@@ -155,6 +217,56 @@ struct AppletActionsTests {
         #expect(throws: (any Error).self) { try AppletShortcut(parsing: "shift+r", for: "reload") }
         #expect(throws: (any Error).self) { try AppletShortcut(parsing: "cmd+", for: "reload") }
         #expect(throws: (any Error).self) { try AppletShortcut(parsing: "hyper+r", for: "reload") }
+    }
+
+    @Test func theAppsOwnCommandsCannotBeTaken() throws {
+        for taken in ["cmd+q", "cmd+w", "cmd+c", "cmd+v", "cmd+x", "cmd+z", "cmd+shift+z", "cmd+a", "cmd+,",
+                      "command+H", "cmd+option+h", "cmd+m"] {
+            #expect(throws: (any Error).self, "\(taken)") { try AppletShortcut(parsing: taken, for: "x") }
+        }
+        #expect(try AppletShortcut(parsing: "cmd+shift+c", for: "x").modifiers == [.command, .shift])
+        #expect(try AppletShortcut(parsing: "cmd+option+c", for: "x").key == .character("c"))
+        #expect(try AppletShortcut(parsing: "ctrl+q", for: "x").modifiers == [.control])
+    }
+
+    @Test func aShortcutTakenByTheAppFailsTheRenderAndSaysWhich() async throws {
+        let session = try await load("""
+            function render() return ui.button{ "Copy row", id = "copy", shortcut = "cmd+c" } end
+            """)
+        #expect(session.problem?.message.contains("shortcut 'cmd+c' on 'copy' is the app's Copy command") == true)
+        session.stop()
+    }
+
+    @Test func contextAndRowMenuItemsTakeNoShortcut() async throws {
+        let context = try await load("""
+            function render()
+              return ui.text{ "Device", context_menu = {
+                ui.menu{ "More", ui.button{ "Rename", id = "rename", shortcut = "cmd+r" } },
+              } }
+            end
+            """)
+        #expect(context.problem?.message.contains("shortcut on 'rename' does nothing in a context_menu") == true)
+        context.stop()
+
+        let rows = try await load("""
+            function render()
+              return ui.table{ id = "t", data = {}, ui.column{ "N", field = "n" },
+                row_menu = { ui.button{ "Remove", id = "remove", shortcut = "cmd+delete" } } }
+            end
+            """)
+        let rowsMessage = rows.problem?.message ?? ""
+        #expect(rowsMessage.contains("shortcut on 'remove' does nothing in a context_menu or row_menu"))
+        rows.stop()
+
+        // Outside a context menu the same item keeps it.
+        let menu = try await load("""
+            function render()
+              return ui.vstack{ ui.text{ "Device", context_menu = { ui.button{ "Rename" } } },
+                ui.menu{ "More", ui.button{ "Rename", id = "rename", shortcut = "cmd+r" } } }
+            end
+            """)
+        #expect(menu.problem == nil)
+        menu.stop()
     }
 
     @Test func anUnknownShortcutKeyFailsTheRenderAndSaysWhy() async throws {

@@ -183,7 +183,9 @@ public nonisolated enum AppletReference {
         - **Table sorting.** `sortable = true` lets the person sort by clicking a column header; `sortable` on a column
           turns that column on or off (a button column never sorts). Numbers sort as numbers, text as Finder does,
           empty cells last, and picked rows stay picked. `sort = "field"` and `sort_order = "descending"` set the
-          first order. `ui.sort(id)` is `{ field = "size", ascending = true }`, or `nil`; a new sort renders again.
+          first order; they sort only by a column that sorts. `ui.sort(id)` is the order the table showed when the
+          applet last rendered, `{ field = "size", ascending = true }`, or `nil` when it showed none or has not
+          been drawn yet; a new sort renders again.
         - **Table picks.** `selectable = "multiple"` lets the person pick several rows: `ui.get(id)` and
           `on_change(keys)` get the list of their keys (`{}` for none). `value = { "a", "b" }` starts with those
           rows picked and `ui.set(id, { ... })` picks others.
@@ -291,8 +293,10 @@ public nonisolated enum AppletReference {
         - **Taps.** `on_tap()` on a stack, grid, section, group box, text, image, badge, progress, gauge, shape or
           lines makes the whole element, padding and gaps included, a click target with a link pointer. Controls
           handle their own clicks.
-        - **Hover.** `on_hover(inside)` on any element hears true when the pointer settles over it and false when it
+        - **Hover.** `on_hover(inside)` on an element hears true when the pointer settles over it and false when it
           settles outside. Passing straight over an element sends nothing, so a sweep across a list stays cheap.
+          Columns, menu items, a `controlgroup`'s items and a `section` directly in a `form` are drawn by what holds
+          them, so they take no `on_hover` or `context_menu`, and such a section is no `ui.scroll_to` target.
         - **Animation.** `animation = "default"` (or `"spring"`) on an element animates what changes inside it
           between renders: sizes, positions, colours, text. `animated = true` is short for `"default"`, except on a
           canvas, where it runs the frame clock. `animation = "none"` keeps an element out of an animation around it.
@@ -312,13 +316,14 @@ public nonisolated enum AppletReference {
           elements: one `lines` keeps the last 10,000 of its data, a line is cut at 2,000 bytes, and an interface
           shows at most 20,000 cells and lines together. In a `ui.scroll{ anchor = "bottom" }` it starts at the end
           and follows new lines while the person has not scrolled away. `wrap = false` keeps each line to one row;
-          `empty` is what it says with no lines.
+          `empty` is what it says with no lines. With `selectable = true` the person selects and copies within one
+          line at a time; a `ui.text{ selectable = true }` lets them select across lines.
 
         ## Context menus, confirmations and keyboard
 
         ```lua
         ui.text{ device.name, context_menu = {
-          ui.button{ "Rename", symbol = "pencil", shortcut = "cmd+r", on_tap = rename },
+          ui.button{ "Rename", symbol = "pencil", on_tap = rename },
           ui.divider{},
           ui.button{ "Remove", style = "destructive", confirm = "Remove " .. device.name .. "?", on_tap = remove },
         } }
@@ -335,12 +340,14 @@ public nonisolated enum AppletReference {
           The action button is `action`, else the button's title; `style = "destructive"` draws it as destructive.
         - **Alert.** `ui.alert{ title = "Saved", message = "..." }` (or `ui.alert("Saved")`) in a handler shows a
           message over the applet with an OK button. It fails in `render()`.
-        - **Shortcut.** `shortcut` on a `ui.button` or a menu item: modifiers (`cmd`, `shift`, `option`,
+        - **Shortcut.** `shortcut` on a `ui.button` or a `ui.menu` item: modifiers (`cmd`, `shift`, `option`,
           `ctrl`) and a key joined by `+`, such as `"cmd+r"`, `"cmd+shift+k"`, `"return"`, `"escape"`. Keys are
           a letter, a digit, a backtick, one of `, . / ; ' [ ] - = \` or `return`, `escape`, `delete`,
           `deleteforward`, `tab`, `space`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup`, `pagedown`.
-          A letter, digit, symbol or space needs `cmd`, `option` or `ctrl`. An unknown key fails the render and says
-          why.
+          A letter, digit, symbol or space needs `cmd`, `option` or `ctrl`. The app's own commands are taken:
+          `cmd` with `q`, `w`, `h`, `m`, `,`, `z`, `x`, `c`, `v`, `a` or a backtick, `cmd+shift+z` and `cmd+option+h`.
+          A `context_menu` or `row_menu` reads keys only while it is open, so its items take no `shortcut`. An
+          unknown or taken key fails the render and says why.
         - **Focus.** `autofocus = true` on a `textfield` or `texteditor` puts the keyboard in it when it appears,
           as when a popover opens. `ui.focus(id)` in a handler focuses one once it is showing, including one the
           render after the handler draws.
