@@ -62,6 +62,7 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
         case button, textfield, texteditor, toggle, picker, slider, stepper, menu, popover
         case datepicker, colorpicker, controlgroup
         case chart, bar, line, area, point, rule, sector, rectangle, surface
+        case gauge, shape, form, labeled, groupbox
 
         /// Kinds whose current value lives in the session and can be read with `ui.get`. Tabs
         /// and a sidebar hold the tab that is showing, a disclosure and a popover whether they are
@@ -96,6 +97,7 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
             switch self {
             case .vstack, .hstack, .zstack, .scroll, .grid, .section, .chart, .hsplit, .vsplit: true
             case .tabs, .sidebar, .tab, .disclosure, .popover, .table: true
+            case .form, .labeled, .groupbox: true
             default: false
             }
         }

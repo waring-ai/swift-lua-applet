@@ -898,6 +898,9 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         }
         if kind == .datepicker { try AppletDateValue.validate(node) }
         if kind == .colorpicker { try AppletColorValue.validate(node) }
+        if kind == .shape, !AppletShapeView.names.contains(node.string("label") ?? "") {
+            throw LuaError(kind: .host, message: "ui.shape '\(id)' needs circle, capsule, rectangle, rounded or ellipse")
+        }
         if kind == .grid {
             // Checked here so that widths the grid cannot use fail the render and say why.
             _ = try AppletGrid.tracks(node.props["columns"], of: id)

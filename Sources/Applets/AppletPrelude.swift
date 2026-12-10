@@ -22,6 +22,7 @@ nonisolated enum AppletPrelude {
           "button", "textfield", "texteditor", "toggle", "picker", "slider", "stepper", "menu", "popover",
           "datepicker", "colorpicker", "controlgroup",
           "chart", "bar", "line", "area", "point", "rule", "sector", "rectangle", "surface",
+          "gauge", "shape", "form", "labeled", "groupbox",
         }
         local marks = { bar = true, line = true, area = true, point = true, rule = true, sector = true, rectangle = true, surface = true }
         -- Elements that hold one kind of child only, and the children that belong nowhere else.
@@ -356,6 +357,19 @@ nonisolated enum AppletPrelude {
           return list
         end
 
+        -- A gradient or a symbol's palette: colour names kept as one space-separated setting, so it stays a plain
+        -- value the view can read like any other.
+        local function colorList(key, value, id)
+          local names = {}
+          for position = 1, #value do
+            local name = rawget(value, position)
+            if type(name) ~= "string" then error(key .. " on '" .. id .. "' must be a list of colour names", 0) end
+            names[position] = name
+          end
+          if #names == 0 or #names > 8 then error(key .. " on '" .. id .. "' must list 1 to 8 colours", 0) end
+          return table.concat(names, " ")
+        end
+
         local function normalize(spec, path, state, parent, parentDimension)
           if type(spec) ~= "table" or rawget(spec, "_kind") == nil then
             error("render() must return elements made with ui.*, but found a " .. type(spec) .. " value", 0)
@@ -446,6 +460,12 @@ nonisolated enum AppletPrelude {
                 for name, color in next, value do
                   if type(name) == "string" then node.tints[name] = tostring(color) end
                 end
+              elseif type(value) == "table"
+                  and (key == "background" or key == "gradient" or (key == "colors" and kind == "image")) then
+                node.props[key] = colorList(key, value, id)
+                element[key] = node.props[key]
+                local direction = rawget(value, "direction")
+                if direction ~= nil then node.props.gradient_direction = tostring(direction) end
               elseif kind == "chart" and key == "value" and type(value) == "table" then
                 node.selection_value = chartSelection(value, rawget(spec, "selection"), rawget(spec, "dimension"), id)
               elseif kind == "chart" and chartPresentationFieldsFor(key)
