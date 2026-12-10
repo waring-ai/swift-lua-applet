@@ -54,6 +54,8 @@ nonisolated enum AppletOutline {
             }
             let more = node.rows.count > maxOutlineRows ? " …" : ""
             return " rows=\(node.rows.count)" + (rows.isEmpty ? "" : " data=" + rows.joined(separator: " ") + more)
+        case .lines:
+            return " lines=\(node.textLines.count)" + (node.textLines.last.map { " last=" + quoted($0) } ?? "")
         case .chart:
             return AppletChart.isPie(node) ? "" : " x=\(node.string("x_type") ?? "category") y=\(node.string("y_type") ?? "category")"
         case .rule:

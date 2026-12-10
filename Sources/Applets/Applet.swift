@@ -59,6 +59,7 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
         case vstack, hstack, zstack, scroll, grid, section, spacer, divider, hsplit, vsplit
         case tabs, sidebar, tab, disclosure, table, column
         case text, image, progress, badge, canvas
+        case lines
         case button, textfield, texteditor, toggle, picker, slider, stepper, menu, popover
         case chart, bar, line, area, point, rule, sector, rectangle, surface
 
@@ -125,6 +126,8 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
     var chartStyle = AppletChartStyleOptions()
     /// A table's rows. Its columns are its children.
     var rows: [AppletTableRow] = []
+    /// What a `lines` element shows, one string a line.
+    var textLines: [String] = []
     /// The events the script handles here: `tap`, `change`, `submit`.
     var handlers: Set<String> = []
 

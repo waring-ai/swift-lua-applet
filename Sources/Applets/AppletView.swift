@@ -124,6 +124,7 @@ struct AppletSurface: View {
                 AppletNodeView(node: tree, session: session)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
             }
+            .modifier(AppletScrollReader(scope: nil, session: session))
         }
     }
 
@@ -152,6 +153,7 @@ struct AppletNodeView: View {
     var body: some View {
         if !node.flag("hidden") {
             element.modifier(AppletChrome(node: node, stretches: stretches))
+                .modifier(AppletInteraction(node: node, session: session))
         }
     }
 
@@ -164,23 +166,25 @@ struct AppletNodeView: View {
     @ViewBuilder private var element: some View {
         switch node.kind {
         case .vstack:
-            VStack(alignment: alignment.horizontal, spacing: spacing) { children }
+            AppletStack(axis: .vertical, isLazy: node.flag("lazy"), alignment: alignment, spacing: spacing) { children }
         case .hstack:
-            HStack(alignment: alignment.vertical, spacing: spacing) { children }
+            AppletStack(axis: .horizontal, isLazy: node.flag("lazy"), alignment: alignment, spacing: spacing) { children }
         case .zstack:
             ZStack(alignment: alignment) { children }
         case .scroll:
             ScrollView(node.string("axis") == "horizontal" ? .horizontal : .vertical) {
                 if node.string("axis") == "horizontal" {
-                    HStack(alignment: .top, spacing: spacing) { children }
+                    AppletStack(axis: .horizontal, isLazy: node.flag("lazy"), alignment: .top, spacing: spacing) { children }
                 } else {
-                    VStack(alignment: .leading, spacing: spacing) { children }.frame(maxWidth: .infinity, alignment: .leading)
+                    AppletStack(axis: .vertical, isLazy: node.flag("lazy"), alignment: .leading, spacing: spacing) { children }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             // Anchored to its end, it starts there and stays there as content arrives, while the person has not
             // scrolled away.
             .defaultScrollAnchor(scrollAnchor, for: .initialOffset)
             .defaultScrollAnchor(scrollAnchor, for: .sizeChanges)
+            .modifier(AppletScrollReader(scope: node.id, session: session))
         case .hsplit:
             HSplitView { panes }.frame(maxWidth: .infinity, maxHeight: .infinity)
         case .vsplit:
@@ -226,6 +230,8 @@ struct AppletNodeView: View {
             Divider()
         case .text:
             text
+        case .lines:
+            AppletLinesView(node: node)
         case .canvas:
             Group {
                 if node.handlers.contains("frame") {

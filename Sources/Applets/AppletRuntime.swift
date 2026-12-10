@@ -26,6 +26,8 @@ nonisolated struct AppletStep: Sendable {
     /// Every timer the script keeps, by id, with how many seconds apart it fires, when the step started or
     /// stopped one; nil when the timers are as they were.
     var timers: [Int: Double]?
+    /// Where a handler last asked to scroll with `ui.scroll_to`, if it did.
+    var scrollTarget: AppletScrollTarget?
 }
 
 /// One applet's Lua interpreter, on a thread of its own.
@@ -82,6 +84,8 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
     private var timers: [Int: Double] = [:]
     private var nextTimerID = 1
     private var timersChanged = false
+    /// What `ui.scroll_to` asked for during the step under way.
+    private var scrollTarget: AppletScrollTarget?
 
     /// `capabilities` decides what the script may run, and so which run functions it has.
     /// `scriptFolder`, the script's folder as a path from the files' root, is where `require` looks first.
@@ -234,6 +238,8 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                     step.timers = timers
                     timersChanged = false
                 }
+                step.scrollTarget = scrollTarget
+                scrollTarget = nil
                 _ = once.resume(step)
             }
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + watchdog) { [weak self] in
@@ -543,6 +549,22 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         registerModules(on: lua)
         registerRuns(on: lua)
         registerTimers(on: lua)
+        lua.register("scroll_to", in: "__host") { [unowned self] arguments in
+            guard !self.rendering else {
+                throw LuaError(kind: .host, message: "ui.scroll_to works in a handler such as on_tap, not in render()")
+            }
+            guard let id = arguments.first?.stringValue, !id.isEmpty else {
+                throw LuaError(kind: .host, message: "ui.scroll_to needs an element id")
+            }
+            let given = arguments.count > 1 ? arguments[1] : .nil
+            let anchor = given.stringValue
+            guard given.isNil || anchor.map(AppletScrollTarget.anchors.contains) == true else {
+                let names = AppletScrollTarget.anchors.joined(separator: ", ")
+                throw LuaError(kind: .host, message: "ui.scroll_to's anchor must be one of \(names), or nil")
+            }
+            self.scrollTarget = AppletScrollTarget(id: id, anchor: anchor)
+            return []
+        }
     }
 
     /// What `require` compiles: a Lua file of the applet's files, found as `AppletModules` says. The prelude keeps
@@ -899,6 +921,15 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         if kind == .grid {
             // Checked here so that widths the grid cannot use fail the render and say why.
             _ = try AppletGrid.tracks(node.props["columns"], of: id)
+        }
+        if kind == .lines {
+            let limit = AppletLinesView.maxLineLength
+            node.textLines = (table.fields["lines"]?.tableValue?.array ?? []).map { line in
+                let text = line.stringValue ?? ""
+                guard text.utf8.count > limit else { return text }
+                let clipped = text.prefix(limit)
+                return clipped.endIndex == text.endIndex ? text : String(clipped) + "…"
+            }
         }
         if kind == .column {
             node.tints = (table.fields["tints"]?.tableValue?.fields ?? [:]).compactMapValues(\.stringValue)

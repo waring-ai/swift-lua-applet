@@ -19,6 +19,7 @@ nonisolated enum AppletPrelude {
           "vstack", "hstack", "zstack", "scroll", "grid", "section", "spacer", "divider", "hsplit", "vsplit",
           "tabs", "sidebar", "tab", "disclosure", "table", "column",
           "text", "image", "progress", "badge", "canvas",
+          "lines",
           "button", "textfield", "texteditor", "toggle", "picker", "slider", "stepper", "menu", "popover",
           "chart", "bar", "line", "area", "point", "rule", "sector", "rectangle", "surface",
         }
@@ -28,7 +29,7 @@ nonisolated enum AppletPrelude {
         local homes = { tab = "ui.tabs{ ... } or ui.sidebar{ ... }", column = "ui.table{ ... }" }
         -- A menu lists actions: buttons, the dividers between them, and menus within it.
         local menuItems = { button = true, divider = true, menu = true }
-        local events = { on_tap = "tap", on_change = "change", on_submit = "submit" }
+        local events = { on_tap = "tap", on_change = "change", on_submit = "submit", on_hover = "hover" }
 
         ui = {}
         for _, kind in ipairs(kinds) do
@@ -50,6 +51,11 @@ nonisolated enum AppletPrelude {
 
         function ui.set(id, value)
           host.set(tostring(id), value)
+        end
+
+        -- Scrolls the nearest scroll view around element id once the handler has finished and the applet has rendered.
+        function ui.scroll_to(id, anchor)
+          host.scroll_to(tostring(id), anchor)
         end
 
         function ui.element(id)
@@ -324,6 +330,30 @@ nonisolated enum AppletPrelude {
           node.keys = keys
         end
 
+        -- A log or any long run of text: the lines of a list, or of text split at its line breaks. Lines are counted
+        -- with table cells rather than as elements, so a log can be far longer than the element limit; a list longer
+        -- than the cap keeps its last lines, which is the end a log is read from.
+        local maxLines = 10000
+        local function lineup(node, data, state)
+          local id = node.id
+          if #node.children > 0 then error("ui.lines '" .. id .. "' takes its lines as data = { ... }, not as children", 0) end
+          local list = {}
+          if type(data) == "string" then
+            if data ~= "" then
+              if data:sub(-1) ~= "\n" then data = data .. "\n" end
+              for line in data:gmatch("(.-)\r?\n") do list[#list + 1] = line end
+            end
+          elseif type(data) == "table" then
+            for index = 1, #data do list[index] = tostring(plain(rawget(data, index), "line " .. index, id)) end
+          elseif data ~= nil then
+            error("ui.lines '" .. id .. "' needs data = a list of lines or text, not a " .. type(data), 0)
+          end
+          local first = math.max(1, #list - maxLines + 1)
+          node.lines = table.move(list, first, #list, 1, {})
+          state.cells = state.cells + #node.lines
+          if state.cells > 20000 then error("the interface shows more than 20000 table cells and lines", 0) end
+        end
+
         local function chartSelectionFields(value, id)
           local fields = {}
           for _, name in ipairs({"lower", "upper", "mark", "row", "x", "y", "z", "x_lower", "x_upper", "y_lower", "y_upper"}) do
@@ -424,7 +454,7 @@ nonisolated enum AppletPrelude {
                   or (kind == "chart" and (key == "strokes" or key == "symbols" or key == "symbol_sizes" or key == "size_range")) then
                 node.chart_style = node.chart_style or {}
                 node.chart_style[key] = chartStyleOption(node, key, value)
-              elseif key == "data" and (marks[kind] or kind == "table") then
+              elseif key == "data" and (marks[kind] or kind == "table" or kind == "lines") then
                 data = value
               elseif key == "columns" and kind == "grid" and type(value) == "table" then
                 local widths = {}
@@ -479,13 +509,18 @@ nonisolated enum AppletPrelude {
               end
               node.children[#node.children + 1] = normalize(child, path .. "." .. index, state, kind, node.props.dimension)
               index = index + 1
-            elseif child ~= nil and child ~= false and node.props.label == nil then
+            elseif child == nil or child == false then
+              -- A skipped child keeps its place, so an element that comes and goes leaves the ids of those after it
+              -- alone and they keep their state and their transitions.
+              index = index + 1
+            elseif node.props.label == nil then
               node.props.label = tostring(child)
               element.label = node.props.label
             end
           end
           if marks[kind] and (kind ~= "rule" or data ~= nil) then plot(node, data, parentDimension) end
           if kind == "table" then tabulate(node, data, state) end
+          if kind == "lines" then lineup(node, data, state) end
           return node
         end
 

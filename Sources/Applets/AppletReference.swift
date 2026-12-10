@@ -74,6 +74,7 @@ public nonisolated enum AppletReference {
         | `image` | SF Symbol name | `size` |
         | `progress` | | `value` 0 to 1; omit for a spinner |
         | `badge` | the text | `color` |
+        | `lines` | | `data` (a list of lines, or text split at its line breaks), `mono`, `size`, `wrap`, `selectable`, `spacing`, `empty` |
         | `button` | title | `symbol`, `style` (`default`, `prominent`, `plain`, `destructive`), `on_tap` |
         | `menu` | title | `symbol`, `style` (`default`, `plain`); `ui.button`, `ui.divider` and `ui.menu` children |
         | `popover` | button title | `symbol`, `style`, `value`, `edge` (`top`, `bottom`, `leading`, `trailing`), `popover_width`, `spacing`, `on_change`; content as children |
@@ -170,6 +171,55 @@ public nonisolated enum AppletReference {
           A column with a `symbol` and an `on_tap` is a button in each row; `on_tap(key)` gets the row's key.
         - Showing another tab, picking a row and opening a disclosure each render the applet again, after
           `on_change(value)` if there is one, so `render()` can read them with `ui.get` and build only what shows.
+
+        ## Pointer, motion and scrolling
+
+        ```lua
+        local open, hovered = nil, nil
+        function render()
+          local jobs = fs.read_json("jobs.json") or {}
+          local log_text = fs.read("deploy.log") or ""
+          local cards = {}
+          for i, job in ipairs(jobs) do
+            cards[i] = ui.hstack{ id = "job" .. job.id, padding = 10, corner_radius = 8, transition = "slide",
+              background = open == job.id and "field" or nil,
+              on_tap = function() open = job.id end,
+              on_hover = function(inside) hovered = inside and job.id or nil end,
+              ui.image{ "shippingbox" }, ui.text{ job.name },
+            }
+          end
+          return ui.vstack{ animation = "spring", spacing = 6,
+            #jobs > 0 and ui.button{ "Latest", on_tap = function() ui.scroll_to("job" .. jobs[#jobs].id, "bottom") end },
+            ui.scroll{ id = "jobs", height = 300, lazy = true, table.unpack(cards) },
+            ui.scroll{ height = 160, anchor = "bottom", ui.lines{ data = log_text, mono = true } },
+          }
+        end
+        ```
+
+        - **Taps.** `on_tap()` on a stack, grid, section, text, image, badge, progress or lines makes the whole
+          element, padding and gaps included, a click target with a link pointer. Controls handle their own clicks.
+        - **Hover.** `on_hover(inside)` on any element hears true when the pointer settles over it and false when it
+          settles outside. Passing straight over an element sends nothing, so a sweep across a list stays cheap.
+        - **Animation.** `animation = "default"` (or `"spring"`) on an element animates what changes inside it
+          between renders: sizes, positions, colours, text. `animated = true` is short for `"default"`, except on a
+          canvas, where it runs the frame clock. `animation = "none"` keeps an element out of an animation around it.
+          Put it on the root to animate the whole applet.
+        - **Transitions.** `transition = "opacity"`, `"slide"` or `"scale"` says how an element comes and goes,
+          including when `hidden` changes; it animates even without `animation` around it. Give such elements an
+          `id`, or keep their place with `cond and ui.text{ ... }`: a `false` child keeps its place in the list, so
+          the positional ids after it do not change.
+        - **Scrolling to an element.** `ui.scroll_to(id, anchor)` in a handler scrolls the nearest `ui.scroll` around
+          the element, or the applet itself, until the element shows, once the applet has rendered, so it may name
+          an element the same handler added. `anchor` (`top`, `center`, `bottom`, `leading`, `trailing`) says
+          where it ends up; without one the view moves only as far as needed. It fails inside `render()`.
+        - **Long lists.** `lazy = true` on a `vstack` or `hstack` inside a scroll, or on the `scroll` itself,
+          builds only the children that show. They still count as elements.
+        - **Logs.** `ui.lines{ data = lines }` shows a list of strings or numbers, or a text split at its line
+          breaks (`data = run.output`), one line each, built lazily. Its lines count with table cells, not as
+          elements: one `lines` keeps the last 10,000 of its data, a line is cut at 2,000 bytes, and an interface
+          shows at most 20,000 cells and lines together. In a `ui.scroll{ anchor = "bottom" }` it starts at the end
+          and follows new lines while the person has not scrolled away. `wrap = false` keeps each line to one row;
+          `empty` is what it says with no lines.
 
         ## Ids and reading elements
 

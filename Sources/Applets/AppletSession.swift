@@ -27,6 +27,8 @@ public final class AppletSession {
     private(set) var log: [AppletLogLine] = []
     /// The runs the script asked for, waiting, running and lately finished, by id.
     private(set) var runs: [Int: AppletRun] = [:]
+    /// Where a handler last asked to scroll with `ui.scroll_to`; the scroll views watch it.
+    private(set) var scrollRequest: AppletScrollRequest?
 
     @ObservationIgnored private let stateStore: AppletStateStore
     @ObservationIgnored private let configure: AppletConfiguration
@@ -54,6 +56,7 @@ public final class AppletSession {
     @ObservationIgnored private var tail: Task<Void, Never>?
     @ObservationIgnored private var refreshQueued = false
     @ObservationIgnored private var pendingChanges: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private let hovers = AppletHoverThrottle()
 
     private struct PlotEventKey: Hashable {
         let chart: String
@@ -133,6 +136,7 @@ public final class AppletSession {
     /// Reads the script file again and starts over with a fresh interpreter, keeping what the controls hold.
     public func reload() async {
         for key in Array(pendingPlotUpdates.keys) { cancelPlotUpdates(key) }
+        hovers.cancel()
         started = true
         await enqueue { [self] in
             stopTimers()
@@ -189,6 +193,7 @@ public final class AppletSession {
         pendingChanges.values.forEach { $0.cancel() }
         pendingChanges = [:]
         for key in Array(pendingPlotUpdates.keys) { cancelPlotUpdates(key) }
+        hovers.cancel()
         stopTimers()
         outputFlush?.cancel()
         outputFlush = nil
@@ -297,6 +302,11 @@ public final class AppletSession {
             let cameraIDs = nodes.compactMap(AppletChartCamera.bindingID)
             let live = Set(nodes.filter(\.kind.holdsValue).map(\.id)).union(positions).union(cameraIDs)
             values = values.filter { live.contains($0.key) }
+        }
+        if let target = step.scrollTarget, let tree {
+            // An id the interface does not have scrolls nowhere, as SwiftUI would.
+            let serial = (scrollRequest?.serial ?? 0) + 1
+            scrollRequest = AppletScrollRequest(target, in: tree, serial: serial) ?? scrollRequest
         }
         problem = step.problem
         log = Array((log + step.log).suffix(AppletRuntime.maxLogLines))
@@ -535,6 +545,14 @@ public final class AppletSession {
     func tap(_ node: AppletNode, value: AppletValue = .null) {
         guard node.handlers.contains("tap") else { return }
         Task { await send(AppletEvent(elementID: node.id, name: "tap", value: value)) }
+    }
+
+    /// The pointer moved into or out of `node`. Its `on_hover` hears where the pointer settled, not every crossing.
+    func hover(_ node: AppletNode, inside: Bool) {
+        guard node.handlers.contains("hover") else { return }
+        hovers.update(node.id, inside: inside) { [weak self] inside in
+            await self?.send(AppletEvent(elementID: node.id, name: "hover", value: .bool(inside)))
+        }
     }
 
     func submit(_ node: AppletNode) {

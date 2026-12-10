@@ -50,6 +50,7 @@ struct AppletTabsView: View {
             } else if fills {
                 // A new tab starts at its top.
                 ScrollView(.vertical) { content }.id(selected.id)
+                    .modifier(AppletScrollReader(scope: nil, session: session))
             } else {
                 content
             }
