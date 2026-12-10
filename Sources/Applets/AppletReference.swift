@@ -69,10 +69,15 @@ public nonisolated enum AppletReference {
         | `column` | header | `field`, `width`, `align`, `mono`, `color`, `subtitle`, `style` (`badge`), `colors`, `symbol`, `on_tap` |
         | `spacer` | | `min` |
         | `divider` | | |
-        | `text` | the text | `font` (`title`, `headline`, `body`, `caption`), `size`, `weight` (`regular`, `medium`, `semibold`, `bold`), `mono`, `selectable`, `lines` |
+        | `text` | the text | `font` (`title`, `headline`, `body`, `caption`), `size`, `weight` (`regular`, `medium`, `semibold`, `bold`), `mono`, `selectable`, `lines`; `markdown`, `italic`, `strikethrough`, `underline`, `text_align`, `truncate`, `symbol` (see Text and display) |
         | `canvas` | | `on_frame`, `interactive`, `texture` or `shader`, `vertices`, `value`, `animated`, `height` (see Native Metal module and Metal canvas) |
-        | `image` | SF Symbol name | `size` |
-        | `progress` | | `value` 0 to 1; omit for a spinner |
+        | `image` | SF Symbol name | `size`, `rendering` (`monochrome`, `hierarchical`, `palette`, `multicolor`), `colors`, `effect` |
+        | `progress` | label | `value` 0 to 1; omit for a spinner; `style` (`linear`, `circular`) |
+        | `gauge` | label | `value`, `min`, `max`, `current_value_label`, `min_label`, `max_label`, `style` (`linear`, `circular`, `accessory`) |
+        | `shape` | `circle`, `capsule`, `rectangle`, `rounded`, `ellipse` | `color` or `gradient`, `line_width` (outline only), `corner_radius`, `width`, `height` |
+        | `form` | | `style` (`columns`, `grouped`); rows as children, `ui.section` children as its groups (`title`, `footer`) |
+        | `labeled` | label | one or more children beside the label, or `value` (text) when it has none |
+        | `groupbox` | title | `spacing`; children as a vstack |
         | `badge` | the text | `color` |
         | `button` | title | `symbol`, `style` (`default`, `prominent`, `plain`, `destructive`), `on_tap` |
         | `menu` | title | `symbol`, `style` (`default`, `plain`); `ui.button`, `ui.divider` and `ui.menu` children |
@@ -170,6 +175,43 @@ public nonisolated enum AppletReference {
           A column with a `symbol` and an `on_tap` is a button in each row; `on_tap(key)` gets the row's key.
         - Showing another tab, picking a row and opening a disclosure each render the applet again, after
           `on_change(value)` if there is one, so `render()` can read them with `ui.get` and build only what shows.
+
+        ## Text and display
+
+        ```lua
+        ui.form{ style = "grouped",
+          ui.section{ "Server",
+            ui.labeled{ "Host", ui.textfield{ id = "host", placeholder = "example.org" } },
+            ui.labeled{ "Status", value = "Online" },
+          },
+          ui.section{ "Load", footer = "Updated every minute.",
+            ui.gauge{ "CPU", value = cpu, max = 100, current_value_label = cpu .. "%", color = "warn" },
+          },
+        }
+        ui.text{ "Run **finished** in `12 s`", markdown = true, symbol = "checkmark.circle" }
+        ui.image{ "wifi", rendering = "hierarchical", effect = "variable_color", color = "accent" }
+        ui.vstack{ padding = 12, corner_radius = 10, background = { "#1E3A5F", "#0B1320", direction = "diagonal" }, ... }
+        ```
+
+        - **Text.** `markdown = true` draws inline Markdown: `**bold**`, `*italic*`, `` `code` ``, `~~struck~~`. Links show
+          but do not open. `italic`, `strikethrough` and `underline` style the whole text. `text_align` (`leading`,
+          `center`, `trailing`) lines up wrapped lines; `truncate` (`head`, `middle`, `tail`) cuts with an ellipsis and
+          keeps the text to one line unless `lines` says more. `symbol` puts an SF Symbol before the text.
+        - **Symbols.** SF Symbols are the only images. `rendering = "palette"` paints the layers in `colors` (up to
+          three); `hierarchical` shades one `color`; `multicolor` uses the symbol's own colours. `effect` (`pulse`,
+          `bounce`, `variable_color`, `breathe`) repeats while the symbol shows.
+        - **Gauge and progress.** A gauge shows `value` between `min` and `max` (0 and 1 by default) as a bar
+          (`linear`), a ring (`circular`) or a ring with its labels inside (`accessory`). Progress keeps 0 to 1;
+          `style = "circular"` draws a ring. Both take `color`.
+        - **Forms.** `ui.form` lays out controls as a settings form: `columns` (the default) puts labels in a right-aligned
+          column, `grouped` draws each `ui.section` as a rounded group. Wrap a control in `ui.labeled{ "Label", ... }`
+          to give it a row label; text fields show none of their own. `ui.groupbox{ "Title", ... }` is a titled box.
+        - **Shapes.** `ui.shape{ "circle", color = "ok", width = 10, height = 10 }` draws a filled shape; a side left
+          unsized is 24 points. `line_width` draws only the outline; `rounded` takes `corner_radius` (default 8).
+        - **Fills.** `background` (on any element) and `gradient` (on a shape, or any element as its background) take
+          a colour, a list of colours for a gradient (top to bottom unless `direction` in the list, or
+          `gradient_direction`, says `horizontal`, `diagonal` or `radial`; at most 8), or a material:
+          `material`, `ultra_thin_material`, `thin_material`, `thick_material`, `ultra_thick_material`, `bar_material`.
 
         ## Ids and reading elements
 

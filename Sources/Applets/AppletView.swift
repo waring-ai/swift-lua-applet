@@ -225,7 +225,7 @@ struct AppletNodeView: View {
         case .divider:
             Divider()
         case .text:
-            text
+            AppletTextView(node: node)
         case .canvas:
             Group {
                 if node.handlers.contains("frame") {
@@ -258,17 +258,13 @@ struct AppletNodeView: View {
             }
                 .frame(height: node.number("height") == nil ? 240 : nil)
         case .image:
-            Image(systemName: label).font(.system(size: node.number("size") ?? 14)).foregroundStyle(theme.ink2)
-                .accessibilityLabel(node.string("help") ?? label)
+            AppletSymbolView(node: node)
         case .progress:
-            if let value = node.number("value") {
-                ProgressView(value: min(max(value, 0), 1))
-            } else if node.string("control_size") == nil, controlSize == .regular {
-                // A spinner is small unless the script sized it or the controls around it.
-                ProgressView().controlSize(.small)
-            } else {
-                ProgressView()
-            }
+            AppletProgressView(node: node)
+        case .gauge:
+            AppletGaugeView(node: node)
+        case .shape:
+            AppletShapeView(node: node)
         case .badge:
             let tint = theme.appletColor(node.string("color")) ?? theme.accent
             Text(label).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(tint)
@@ -308,6 +304,12 @@ struct AppletNodeView: View {
             Stepper(value: numberBinding, in: range, step: step ?? 1) {
                 Text(label.isEmpty ? AppletValue.format(numberBinding.wrappedValue) : "\(label): \(AppletValue.format(numberBinding.wrappedValue))")
             }
+        case .form:
+            AppletFormView(node: node, session: session)
+        case .labeled:
+            AppletLabeledView(node: node, session: session)
+        case .groupbox:
+            AppletGroupBoxView(node: node, session: session)
         case .chart:
             AppletChartView(node: node, session: session)
         case .bar, .line, .area, .point, .rule, .sector, .rectangle, .surface:
@@ -317,36 +319,6 @@ struct AppletNodeView: View {
     }
 
     // MARK: - Elements with variants
-
-    private var text: some View {
-        let lines = node.integer("lines").map { max(1, $0) }
-        return Text(label)
-            .font(.system(size: fontSize, weight: fontWeight, design: node.flag("mono") ? .monospaced : .default))
-            .foregroundStyle(theme.ink)
-            .lineLimit(lines)
-            .fixedSize(horizontal: false, vertical: lines == nil)
-            .modifier(AppletSelectable(enabled: node.flag("selectable")))
-    }
-
-    private var fontSize: CGFloat {
-        if let size = node.number("size") { return min(max(size, 6), 96) }
-        switch node.string("font") {
-        case "title": return 20
-        case "headline": return 14
-        case "caption": return 11
-        default: return 13
-        }
-    }
-
-    private var fontWeight: Font.Weight {
-        switch node.string("weight") {
-        case "regular": return .regular
-        case "medium": return .medium
-        case "semibold": return .semibold
-        case "bold": return .bold
-        default: return node.string("font") == "title" || node.string("font") == "headline" ? .semibold : .regular
-        }
-    }
 
     @ViewBuilder private var button: some View {
         let action = { session.tap(node) }
@@ -444,7 +416,8 @@ struct AppletButtonLabel: View {
     }
 }
 
-private struct AppletSelectable: ViewModifier {
+/// `selectable` on text: the person can select and copy it.
+struct AppletSelectable: ViewModifier {
     let enabled: Bool
 
     @ViewBuilder func body(content: Content) -> some View {
@@ -479,8 +452,8 @@ private struct AppletChrome: ViewModifier {
     }
 
     @ViewBuilder private var surface: some View {
-        if let fill = color("background") {
-            let shape = RoundedRectangle(cornerRadius: length("corner_radius") ?? 0).fill(fill)
+        if let fill = AppletFill.background(of: node, theme: theme) {
+            let shape = RoundedRectangle(cornerRadius: length("corner_radius") ?? 0).fill(fill.style)
             // The shadow is the surface's own, so the text on it casts none.
             if let depth = length("shadow").map({ min($0, 40) }), depth > 0 {
                 shape.shadow(color: .black.opacity(theme.isDark ? 0.45 : 0.16), radius: depth, y: depth / 3)

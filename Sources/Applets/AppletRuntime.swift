@@ -896,6 +896,9 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                 throw LuaError(kind: .host, message: "ui.canvas '\(id)' takes no children")
             }
         }
+        if kind == .shape, !AppletShapeView.names.contains(node.string("label") ?? "") {
+            throw LuaError(kind: .host, message: "ui.shape '\(id)' needs circle, capsule, rectangle, rounded or ellipse")
+        }
         if kind == .grid {
             // Checked here so that widths the grid cannot use fail the render and say why.
             _ = try AppletGrid.tracks(node.props["columns"], of: id)
