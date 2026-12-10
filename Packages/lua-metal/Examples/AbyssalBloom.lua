@@ -1400,7 +1400,7 @@ fragment float4 displayFrame(DisplayVertex v [[stage_in]],
     float3 mapped = agxTonemap(c * 0.98);
     float lum = dot(mapped, float3(0.2126, 0.7152, 0.0722));
     mapped = saturate(mix(float3(lum), mapped, 1.18));
-    return float4(pow(mapped, float3(1.0 / 2.2)), 1.0);
+    return float4(mapped, 1.0);
 }
 ]=]
 
