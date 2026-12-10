@@ -22,9 +22,11 @@ struct AppletMenuView: View {
 }
 
 /// A menu's items, drawn as menu items rather than with the settings every element takes, which a menu ignores.
-private struct AppletMenuItems: View {
+struct AppletMenuItems: View {
     let items: [AppletNode]
     let session: AppletSession
+    /// What choosing an item hands its `on_tap`, such as the keys of the table rows a row menu was opened on.
+    var value: AppletValue = .null
 
     var body: some View {
         ForEach(items.filter { !$0.flag("hidden") }) { item in
@@ -34,14 +36,14 @@ private struct AppletMenuItems: View {
                 Divider()
             case .menu:
                 Menu {
-                    AppletMenuItems(items: item.children, session: session)
+                    AppletMenuItems(items: item.children, session: session, value: value)
                 } label: {
                     label
                 }
                 .disabled(item.flag("disabled"))
             default:
                 Button(role: item.string("style") == "destructive" ? .destructive : nil) {
-                    session.tap(item)
+                    session.tap(item, value: value)
                 } label: {
                     label
                 }

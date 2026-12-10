@@ -168,6 +168,21 @@ public nonisolated enum AppletReference {
         - **Table cells.** `subtitle = "field"` adds a smaller second line from another field. `style = "badge"`
           draws each value as a capsule. `colors = { Deployed = "ok", FAULT = "bad" }` colours a cell by its value.
           A column with a `symbol` and an `on_tap` is a button in each row; `on_tap(key)` gets the row's key.
+        - **Table sorting.** `sortable = true` lets the person sort by clicking a column header; `sortable` on a column
+          turns that column on or off (a button column never sorts). Numbers sort as numbers, text as Finder does,
+          empty cells last, and picked rows stay picked. `sort = "field"` and `sort_order = "descending"` set the
+          first order. `ui.sort(id)` is `{ field = "size", ascending = true }`, or `nil`; a new sort renders again.
+        - **Table picks.** `selectable = "multiple"` lets the person pick several rows: `ui.get(id)` and
+          `on_change(keys)` get the list of their keys (`{}` for none). `value = { "a", "b" }` starts with those
+          rows picked and `ui.set(id, { ... })` picks others.
+        - **Row actions.** `on_open(key)` runs on a double-click or Return on a row. `row_menu = { ui.button{ "Remove",
+          on_tap = function(key) ... end }, ui.divider{}, ... }` is what a right-click on a row offers; each item's
+          `on_tap` gets the row's key. In a `selectable = "multiple"` table both get the list of keys instead.
+        - **Nested rows.** `children = "items"` names the field that holds each row's own rows, shown under it with
+          a disclosure triangle. Without a `key`, a row's key counts parents before their children. Nested rows count
+          toward the 1,000 rows and 20,000 cells.
+        - **Column layout.** `customizable = true` lets the person hide columns and drag them into another order from
+          the header; the layout lasts while the applet is open.
         - Showing another tab, picking a row and opening a disclosure each render the applet again, after
           `on_change(value)` if there is one, so `render()` can read them with `ui.get` and build only what shows.
 

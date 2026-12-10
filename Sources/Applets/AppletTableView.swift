@@ -1,16 +1,21 @@
 import SwiftUI
 
 /// A table of the rows a script handed over, one `ui.column` a column. When the script made
-/// it selectable, the picked row's key is the element's value.
+/// it selectable, the picked row's key is the element's value, or the list of picked keys when it takes several.
+/// Rows sort by a column when the script allows it, open disclosure rows when it names a `children` field, and offer
+/// the script's row actions on a double-click and a right-click.
 struct AppletTableView: View {
     let node: AppletNode
     let session: AppletSession
     @Environment(\.appletTheme) private var theme
+    /// The row a table that takes no picks shows as clicked, so that its row actions know which row they are for.
+    @State private var clickedRow: AppletTableRow.ID?
 
-    /// A column and where its cells are in each row.
+    /// A column, where its cells are in each row, and how it sorts.
     private struct Column: Identifiable {
         let index: Int
         let node: AppletNode
+        let sort: AppletTableSort
         var id: String { node.id }
     }
 
@@ -25,12 +30,14 @@ struct AppletTableView: View {
 
     private var columns: [Column] {
         node.children.enumerated().compactMap { index, child in
-            child.kind == .column && !child.flag("hidden") ? Column(index: index, node: child) : nil
+            guard child.kind == .column, !child.flag("hidden") else { return nil }
+            return Column(index: index, node: child, sort: AppletTableSort(column: child, at: index, in: node))
         }
     }
 
     var body: some View {
         table
+            .modifier(AppletTableRowActions(node: node, session: session))
             .scrollContentBackground(.hidden)
             .background(theme.field)
             .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -50,23 +57,49 @@ struct AppletTableView: View {
         return Self.headerHeight + CGFloat(min(max(node.rows.count, 2), Self.shownRows)) * rowHeight + Self.inset
     }
 
+    /// One `Table` for each way of picking rows, flat or with disclosure rows. A table without picks still tracks
+    /// the clicked row when it has row actions.
     @ViewBuilder private var table: some View {
-        if node.flag("selectable") {
-            Table(node.rows, selection: selection) { content }
-        } else {
-            Table(node.rows) { content }
+        let rows = node.rows.sorted(by: currentSort)
+        let layout = session.tableColumns.binding(for: node.id)
+        let isNested = node.string("children") != nil
+        switch selectionMode {
+        case .multiple where isNested:
+            Table(rows, children: \.children, selection: picks, sortOrder: sortOrder, columnCustomization: layout) {
+                content
+            }
+        case .multiple:
+            Table(rows, selection: picks, sortOrder: sortOrder, columnCustomization: layout) { content }
+        case .single where isNested:
+            Table(rows, children: \.children, selection: pick, sortOrder: sortOrder, columnCustomization: layout) {
+                content
+            }
+        case .single:
+            Table(rows, selection: pick, sortOrder: sortOrder, columnCustomization: layout) { content }
+        case .none where isNested:
+            Table(rows, children: \.children, sortOrder: sortOrder, columnCustomization: layout) { content }
+        case .none:
+            Table(rows, sortOrder: sortOrder, columnCustomization: layout) { content }
         }
     }
 
-    @TableColumnBuilder<AppletTableRow, Never>
-    private var content: some TableColumnContent<AppletTableRow, Never> {
+    private var selectionMode: AppletTableSelection.Mode {
+        let mode = AppletTableSelection(node).mode
+        return mode == .none && AppletTableRowActions.applies(to: node) ? .single : mode
+    }
+
+    @TableColumnBuilder<AppletTableRow, AppletTableSort>
+    private var content: some TableColumnContent<AppletTableRow, AppletTableSort> {
         TableColumnForEach(columns) { column in
             let width = column.node.number("width").flatMap { $0.isFinite ? CGFloat(max(20, $0)) : nil }
-            TableColumn(Text(verbatim: column.node.string("label") ?? "")) { row in
+            TableColumn(Text(verbatim: column.node.string("label") ?? ""), sortUsing: column.sort) { row in
                 cell(row, at: column.index, in: column.node)
             }
             .width(min: width ?? 40, ideal: width, max: width)
             .alignment(alignment(of: column.node))
+            .customizationID(column.id)
+            // Resizing stays as it always was; hiding and moving columns is the script's to offer.
+            .disabledCustomizationBehavior(node.flag("customizable") ? [] : [.visibility, .reorder])
         }
     }
 
@@ -115,17 +148,43 @@ struct AppletTableView: View {
         }
     }
 
-    /// The table knows rows by position; the script knows them by key.
-    private var selection: Binding<Int?> {
+    // MARK: - Sorting
+
+    private var currentSort: AppletTableSort? {
+        let stored = AppletTableSort.valueID(of: node).flatMap { session.values[$0] }
+        return AppletTableSort.current(of: node, stored: stored, columns: columns.map(\.sort))
+    }
+
+    /// The table offers every header to click; a pick on a column that does not sort is ignored.
+    private var sortOrder: Binding<[AppletTableSort]> {
         Binding(
-            get: {
-                let key = session.value(for: node)
-                return key == .null ? nil : node.rows.first { $0.key == key }?.id
-            },
+            get: { currentSort.map { [$0] } ?? [] },
             set: { picked in
-                let row = picked.flatMap { id in node.rows.first { $0.id == id } }
-                session.setValue(row?.key ?? .null, for: node)
+                guard let sort = picked.first, sort.isEnabled else { return }
+                session.setTableSort(sort.value, for: node)
             }
+        )
+    }
+
+    // MARK: - Selection
+
+    /// The table knows rows by position; the script knows them by key.
+    private var pick: Binding<AppletTableRow.ID?> {
+        guard AppletTableSelection(node).mode == .single else { return $clickedRow }
+        let selection = AppletTableSelection(node)
+        return Binding(
+            get: { selection.ids(of: session.value(for: node), in: node.rows).min() },
+            set: { picked in
+                session.setValue(selection.value(of: Set(picked.map { [$0] } ?? []), in: node.rows), for: node)
+            }
+        )
+    }
+
+    private var picks: Binding<Set<AppletTableRow.ID>> {
+        let selection = AppletTableSelection(node)
+        return Binding(
+            get: { selection.ids(of: session.value(for: node), in: node.rows) },
+            set: { session.setValue(selection.value(of: $0, in: node.rows), for: node) }
         )
     }
 }

@@ -52,6 +52,17 @@ nonisolated enum AppletPrelude {
           host.set(tostring(id), value)
         end
 
+        -- A table's sort is kept by the host under a name no script id can take, as { field, ascending }; before the
+        -- person picks one it is the table's own `sort` setting.
+        function ui.sort(id)
+          id = tostring(id)
+          local sort = host.get("_sort:" .. id)
+          if sort ~= nil then return { field = sort[1], ascending = sort[2] } end
+          local element = elements[id]
+          if element == nil or element.kind ~= "table" or type(element.sort) ~= "string" then return nil end
+          return { field = element.sort, ascending = element.sort_order ~= "descending" }
+        end
+
         function ui.element(id)
           local element = elements[tostring(id)]
           if element == nil then return nil end
@@ -271,12 +282,15 @@ nonisolated enum AppletPrelude {
         -- Copies the cells a table shows out of its rows, column by column. A missing value is
         -- kept as false so that every column stays a full list.
         local function tabulate(node, data, state)
-          local id, key = node.id, node.props.key
+          local id, key, nested = node.id, node.props.key, node.props.children
           if type(data) ~= "table" then
             error("ui.table '" .. id .. "' needs data = a list of rows, such as the rows fs.read_csv returns", 0)
           end
           if #node.children == 0 then error("ui.table '" .. id .. "' needs a ui.column{ ... } for each column it shows", 0) end
           if key ~= nil and type(key) ~= "string" then error("key on '" .. id .. "' must name a field of its rows", 0) end
+          if nested ~= nil and type(nested) ~= "string" then
+            error("children on '" .. id .. "' must name the field of its rows that holds their child rows", 0)
+          end
           local fields, subtitles = {}, {}
           for position, column in ipairs(node.children) do
             local field = column.props.field
@@ -293,16 +307,18 @@ nonisolated enum AppletPrelude {
             fields[position], subtitles[position], column.cells = field, subtitle, {}
             if subtitle ~= nil then column.subtitles = {} end
           end
-          local count = #data
-          if count > 1000 then error("ui.table '" .. id .. "' has more than 1000 rows; show a page of them or aggregate the data first", 0) end
-          state.cells = state.cells + count * #fields
-          if state.cells > 20000 then error("the interface shows more than 20000 table cells", 0) end
-          local keys = {}
-          for index = 1, count do
-            local row = rawget(data, index)
+          local tooMany = "ui.table '" .. id .. "' has more than 1000 rows; show a page of them or aggregate the data first"
+          if #data > 1000 then error(tooMany, 0) end
+          -- Nested rows follow their parent, depth first, and each notes its parent's position (0 for none). They
+          -- count toward the limits like any other row, which also ends rows that hold themselves.
+          local keys, parents, count = {}, nested and {} or nil, 0
+          local function add(row, parent, where)
             if type(row) ~= "table" then
-              error("row " .. index .. " of the data on '" .. id .. "' must be a table keyed by field name", 0)
+              error("row " .. where .. " of the data on '" .. id .. "' must be a table keyed by field name", 0)
             end
+            count = count + 1
+            if count > 1000 then error(tooMany, 0) end
+            local index = count
             for position, field in ipairs(fields) do
               local column = node.children[position]
               local value = nil
@@ -320,8 +336,21 @@ nonisolated enum AppletPrelude {
               local value = rawget(row, key)
               keys[index] = value ~= nil and plain(value, "field '" .. key .. "'", id)
             end
+            if parents ~= nil then
+              parents[index] = parent
+              local children = rawget(row, nested)
+              if children ~= nil and children ~= false then
+                if type(children) ~= "table" then
+                  error("field '" .. nested .. "' of row " .. where .. " on '" .. id .. "' must be a list of rows", 0)
+                end
+                for position = 1, #children do add(rawget(children, position), index, where .. "." .. position) end
+              end
+            end
           end
-          node.keys = keys
+          for position = 1, #data do add(rawget(data, position), 0, tostring(position)) end
+          state.cells = state.cells + count * #fields
+          if state.cells > 20000 then error("the interface shows more than 20000 table cells", 0) end
+          node.keys, node.parents = keys, parents
         end
 
         local function chartSelectionFields(value, id)
@@ -371,7 +400,7 @@ nonisolated enum AppletPrelude {
           elseif parent == "menu" and not menuItems[kind] then
             error("ui.menu holds only ui.button, ui.divider and ui.menu, not ui." .. kind, 0)
           end
-          local data, fn
+          local data, fn, rowMenu
           local id = rawget(spec, "id")
           if id == nil then
             id = "_" .. path
@@ -400,6 +429,7 @@ nonisolated enum AppletPrelude {
                 if key == "on_plot_drag" then event = "plot_drag" end
                 if key == "on_plot_drag_changed" then event = "plot_drag_changed" end
               end
+              if kind == "table" and key == "on_open" then event = "open" end
               if event ~= nil then
                 if type(value) ~= "function" then error(key .. " on '" .. id .. "' must be a function", 0) end
                 local entry = state.handlers[id] or {}
@@ -426,6 +456,14 @@ nonisolated enum AppletPrelude {
                 node.chart_style[key] = chartStyleOption(node, key, value)
               elseif key == "data" and (marks[kind] or kind == "table") then
                 data = value
+              elseif kind == "table" and key == "row_menu" then
+                if type(value) ~= "table" then error("row_menu on '" .. id .. "' must be a list of ui.button, ui.divider and ui.menu", 0) end
+                rowMenu = value
+              elseif kind == "table" and key == "value" and type(value) == "table" then
+                -- A table that takes several rows starts with the keys of the ones picked.
+                local picked = {}
+                for position = 1, #value do picked[position] = plain(rawget(value, position), "value", id) end
+                node.selection_value = picked
               elseif key == "columns" and kind == "grid" and type(value) == "table" then
                 local widths = {}
                 for position = 1, #value do widths[position] = tostring(value[position]) end
@@ -485,7 +523,19 @@ nonisolated enum AppletPrelude {
             end
           end
           if marks[kind] and (kind ~= "rule" or data ~= nil) then plot(node, data, parentDimension) end
-          if kind == "table" then tabulate(node, data, state) end
+          if kind == "table" then
+            tabulate(node, data, state)
+            -- Row actions follow the columns, so that each column stays where its cells are.
+            for position = 1, rowMenu and #rowMenu or 0 do
+              local item = rawget(rowMenu, position)
+              if type(item) == "table" then
+                if not menuItems[rawget(item, "_kind")] then
+                  error("row_menu on '" .. id .. "' holds only ui.button, ui.divider and ui.menu", 0)
+                end
+                node.children[#node.children + 1] = normalize(item, path .. ".m" .. position, state, "menu")
+              end
+            end
+          end
           return node
         end
 

@@ -515,6 +515,9 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                     throw LuaError(kind: .host, message: "ui.set got an invalid selection for chart '\(id)'")
                 }
                 value = selection
+            } else if self.kinds[id] == .table, let table = raw.tableValue {
+                // A table that takes several rows is set to the list of their keys.
+                value = .list(table.array.compactMap(AppletValue.init(lua:)))
             } else if let plain = AppletValue(lua: raw) {
                 value = plain
             } else {
@@ -778,7 +781,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                 "y_lower": .number(y.lowerBound), "y_upper": .number(y.upperBound),
                 "points": .table(LuaTable(array: points.map { luaValue($0, for: id) })),
             ]))
-        case .chartPoints(let points):
+        case .chartPoints(let points), .list(let points):
             .table(LuaTable(array: points.map { luaValue($0, for: id) }))
         case .chartGesture(let fields):
             .table(LuaTable(fields: fields.mapValues { luaValue($0, for: id) }))
@@ -916,6 +919,12 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                     subtitles: hasSubtitles ? subtitles.map { index < $0.count ? $0[index] : .null } : []
                 )
             }
+            if let parents = table.fields["parents"]?.tableValue?.array {
+                node.rows = AppletTableRow.nested(node.rows, parents: parents.map { Int($0.doubleValue ?? 0) })
+            }
+            if let picked = table.fields["selection_value"]?.tableValue?.array {
+                node.props["value"] = .list(picked.map(cell))
+            }
             // A column of nothing but numbers lines them up on the right unless the script chose.
             for (index, cells) in columns.enumerated() where node.children[index].props["align"] == nil {
                 let numbers = cells.filter { $0.number != nil }.count
@@ -943,7 +952,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         case .slider, .stepper: return .number(given?.number ?? node.number("min") ?? 0)
         case .picker: return given ?? node.options.first?.value ?? .null
         case .chart: return AppletChartSelection(node).isEnabled ? given ?? .null : nil
-        case .table: return node.flag("selectable") ? given ?? .null : nil
+        case .table: return AppletTableSelection(node).initialValue(given)
         case .tabs, .sidebar: return given ?? node.tabs.first?.tabKey ?? .null
         case .disclosure, .popover: return .bool(given?.bool ?? false)
         default: return nil
