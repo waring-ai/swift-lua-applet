@@ -22,5 +22,6 @@ import Testing
         let session = try example.makeSession(dataRoot: root)
         await session.ensureLoaded()
         #expect(session.hasInterface, "\(example.title): \(session.problem?.message ?? "Missing interface")")
+        #expect(session.problem == nil, "\(example.title): \(session.problem?.message ?? "")")
     }
 }

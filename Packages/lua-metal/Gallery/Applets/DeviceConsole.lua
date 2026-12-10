@@ -1,5 +1,6 @@
--- A console with a pinned header above split panes: menus, a popover form, a table with badges and row buttons,
--- and a log that follows new lines. A timer stands in for a device reporting in.
+-- A console with a pinned header above split panes: menus, a popover form, a sortable table with badges and row
+-- buttons that ask before they remove, a context menu, a gauge, and a log that follows new lines. A timer stands
+-- in for a device reporting in.
 
 local devices = {
   { id = "d1", name = "Hallway sensor", room = "Ground floor", mode = "Live", charge = 0.82 },
@@ -21,6 +22,26 @@ function on_load()
     device.charge = math.max(0, device.charge - 0.01)
     note(device.name .. " reported " .. math.floor(device.charge * 100) .. "%")
   end)
+end
+
+local function remove(key)
+  for index, device in ipairs(devices) do
+    if device.id == key then
+      table.remove(devices, index)
+      note("Removed " .. device.name)
+      break
+    end
+  end
+end
+
+-- The table's rows: the devices with their charge as a whole percentage, so the column sorts as a number.
+local function rows()
+  local list = {}
+  for index, device in ipairs(devices) do
+    list[index] = { id = device.id, name = device.name, room = device.room, mode = device.mode,
+      level = math.floor(device.charge * 100) }
+  end
+  return list
 end
 
 local function header()
@@ -57,10 +78,18 @@ local function detail()
   local picked = ui.get("devices")
   for _, device in ipairs(devices) do
     if device.id == picked then
+      local level = math.floor(device.charge * 100)
       return ui.vstack{ padding = 12, spacing = 8,
+        context_menu = {
+          ui.button{ "Charge to full", symbol = "bolt", on_tap = function() device.charge = 1 end },
+          ui.divider{},
+          ui.button{ "Remove", style = "destructive", confirm = "Remove " .. device.name .. "?",
+            on_tap = function() remove(device.id) end },
+        },
         ui.text{ device.name, font = "headline" },
-        ui.progress{ value = device.charge, color = device.charge < 0.2 and "warn" or "ok" },
-        ui.text{ math.floor(device.charge * 100) .. "% charged", font = "caption" },
+        ui.gauge{ "Charge", value = level, max = 100, current_value_label = level .. "%", style = "circular",
+          color = device.charge < 0.2 and "warn" or "ok" },
+        ui.text{ level .. "% charged", font = "caption" },
       }
     end
   end
@@ -75,18 +104,17 @@ function render()
       ui.tab{ "Devices", scroll = false,
         ui.hsplit{
           ui.vsplit{ min_width = 320, ideal_width = 420,
-            ui.table{ id = "devices", data = devices, key = "id", selectable = true, min_height = 140,
+            ui.table{ id = "devices", data = rows(), key = "id", selectable = true, min_height = 140,
+              sortable = true, sort = "name",
               ui.column{ "Device", field = "name", subtitle = "room" },
               ui.column{ "Mode", field = "mode", style = "badge", width = 90,
                 colors = { Live = "ok", Simulated = "accent", Fault = "bad" } },
-              ui.column{ "", symbol = "xmark.circle", width = 28, help = "Remove", on_tap = function(key)
-                for index, device in ipairs(devices) do
-                  if device.id == key then table.remove(devices, index) note("Removed " .. device.name) break end
-                end
-              end },
+              ui.column{ "Charge", field = "level", width = 60 },
+              ui.column{ "", symbol = "xmark.circle", width = 28, help = "Remove", confirm = "Remove this device?",
+                on_tap = remove },
             },
             ui.scroll{ anchor = "bottom", min_height = 100, padding = 8,
-              ui.text{ table.concat(log, "\n"), mono = true, size = 11, selectable = true },
+              ui.lines{ data = log, mono = true, size = 11, selectable = true, empty = "No messages" },
             },
           },
           ui.vstack{ min_width = 200, detail() },

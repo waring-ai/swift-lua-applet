@@ -50,6 +50,19 @@ struct AppletActionsTests {
         session.stop()
     }
 
+    @Test func aTableTakesARowMenuOrAContextMenuButNotBoth() async throws {
+        let session = try await load("""
+            function render()
+              return ui.table{ id = "rows", data = { { name = "a" } },
+                row_menu = { ui.button{ "Open", on_tap = function(key) end } },
+                context_menu = { ui.button{ "Refresh", on_tap = function() end } },
+                ui.column{ "Name", field = "name" } }
+            end
+            """)
+        #expect(session.problem?.message.contains("ui.table 'rows' takes row_menu or context_menu, not both") == true)
+        session.stop()
+    }
+
     // MARK: - Confirmations and alerts
 
     @Test func aConfirmedButtonRunsItsHandlerOnlyOnceThePersonGoesAhead() async throws {

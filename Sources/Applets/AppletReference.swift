@@ -53,25 +53,26 @@ public nonisolated enum AppletReference {
         ## Elements
 
         Build elements with `ui.<kind>{ ... }`. Children and the main text go in the list part; settings are named.
-        `false` and `nil` children are skipped, so `cond and ui.text{...}` works.
+        `false` and `nil` children draw nothing but keep their place, so `cond and ui.text{...}` works and the
+        positional ids of the children after it stay the same.
 
         | Kind | Main text | Settings |
         |---|---|---|
-        | `vstack`, `hstack`, `zstack` | | `spacing`, `align` (`leading`, `center`, `trailing`, `top`, `bottom`); `scroll = false` on the root |
-        | `scroll` | | `axis` (`vertical`, `horizontal`), `anchor` (`bottom`, `trailing`) |
+        | `vstack`, `hstack`, `zstack` | | `spacing`, `align` (`leading`, `center`, `trailing`, `top`, `bottom`); `lazy` (vstack, hstack); `scroll = false` on the root |
+        | `scroll` | | `axis` (`vertical`, `horizontal`), `anchor` (`bottom`, `trailing`), `lazy` |
         | `hsplit`, `vsplit` | | panes as children, divided by bars the person drags |
         | `grid` | | `columns` (a count, or widths such as `"200 1fr 2fr"`), `spacing`; a child takes `span` |
-        | `section` | | `title` |
+        | `section` | | `title`; `footer` inside a grouped `form` |
         | `tabs`, `sidebar` | | `ui.tab` children; `value`, `on_change`; `style` (`bar`, `segmented`) on tabs, `sidebar_width` on a sidebar |
         | `tab` | title | `symbol`, `badge`, `value`, `group`, `spacing`, `scroll = false` |
         | `disclosure` | title | `symbol`, `value` (true starts it open), `spacing`, `on_change` |
-        | `table` | | `ui.column` children; `data`, `key`, `selectable`, `value`, `empty`, `on_change` |
-        | `column` | header | `field`, `width`, `align`, `mono`, `color`, `subtitle`, `style` (`badge`), `colors`, `symbol`, `on_tap` |
+        | `table` | | `ui.column` children; `data`, `key`, `selectable` (`true`, `"multiple"`), `value`, `empty`, `on_change`, `sortable`, `sort`, `sort_order`, `on_open`, `row_menu`, `children`, `customizable` |
+        | `column` | header | `field`, `width`, `align`, `mono`, `color`, `subtitle`, `style` (`badge`), `colors`, `symbol`, `on_tap`, `confirm`, `sortable` |
         | `spacer` | | `min` |
         | `divider` | | |
         | `text` | the text | `font` (`title`, `headline`, `body`, `caption`), `size`, `weight` (`regular`, `medium`, `semibold`, `bold`), `mono`, `selectable`, `lines`; `markdown`, `italic`, `strikethrough`, `underline`, `text_align`, `truncate`, `symbol` (see Text and display) |
         | `canvas` | | `on_frame`, `interactive`, `texture` or `shader`, `vertices`, `value`, `animated`, `height` (see Native Metal module and Metal canvas) |
-        | `image` | SF Symbol name | `size`, `rendering` (`monochrome`, `hierarchical`, `palette`, `multicolor`), `colors`, `effect` |
+        | `image` | SF Symbol name | `size`, `color`, `rendering` (`monochrome`, `hierarchical`, `palette`, `multicolor`), `colors`, `effect` |
         | `progress` | label | `value` 0 to 1; omit for a spinner; `style` (`linear`, `circular`) |
         | `gauge` | label | `value`, `min`, `max`, `current_value_label`, `min_label`, `max_label`, `style` (`linear`, `circular`, `accessory`) |
         | `shape` | `circle`, `capsule`, `rectangle`, `rounded`, `ellipse` | `color` or `gradient`, `line_width` (outline only), `corner_radius`, `width`, `height` |
@@ -80,13 +81,13 @@ public nonisolated enum AppletReference {
         | `groupbox` | title | `spacing`; children as a vstack |
         | `badge` | the text | `color` |
         | `lines` | | `data` (a list of lines, or text split at its line breaks), `mono`, `size`, `wrap`, `selectable`, `spacing`, `empty` |
-        | `button` | title | `symbol`, `style` (`default`, `prominent`, `plain`, `destructive`), `on_tap` |
+        | `button` | title | `symbol`, `style` (`default`, `prominent`, `plain`, `destructive`), `on_tap`, `confirm`, `shortcut` |
         | `menu` | title | `symbol`, `style` (`default`, `plain`); `ui.button`, `ui.divider` and `ui.menu` children |
         | `popover` | button title | `symbol`, `style`, `value`, `edge` (`top`, `bottom`, `leading`, `trailing`), `popover_width`, `spacing`, `on_change`; content as children |
-        | `textfield` | label | `placeholder`, `value`, `on_change`, `on_submit` |
-        | `texteditor` | | `value`, `min_height`, `on_change` |
-        | `toggle` | label | `value`, `on_change` |
-        | `picker` | label | `options` (`{"a", "b"}` or `{{value = 1, label = "One"}}`), `value`, `style` (`menu`, `segmented`), `on_change` |
+        | `textfield` | label | `placeholder`, `value`, `secure`, `style` (`rounded`, `plain`, `search`), `format` (`number`), `min`, `max`, `autofocus`, `on_change`, `on_submit` |
+        | `texteditor` | | `value`, `min_height`, `autofocus`, `on_change` |
+        | `toggle` | label | `value`, `style` (`switch`, `checkbox`, `button`), `on_change` |
+        | `picker` | label | `options` (`{"a", "b"}` or `{{value = 1, label = "One"}}`), `value`, `style` (`menu`, `segmented`, `radio`, `inline`), `on_change` |
         | `slider` | label | `min`, `max`, `step`, `value`, `on_change` |
         | `stepper` | label | `min`, `max`, `step`, `value`, `on_change` |
         | `datepicker` | label | `components` (`date`, `time`, `datetime`), `style` (`compact`, `field`, `graphical`), `min`, `max`, `value`, `on_change` |
@@ -106,9 +107,11 @@ public nonisolated enum AppletReference {
           `align` (`center`, `trailing`, `top`, `bottom`) moves it.
         - Padding: `padding`, or per axis `padding_x`, `padding_y`, or per side `padding_top`, `padding_bottom`,
           `padding_leading`, `padding_trailing`. The narrower setting wins.
-        - Surface: `background`, `border` (a colour), `border_width`, `corner_radius` (it clips what is inside too),
-          and `shadow` (a blur radius; it needs a `background`). Padding is inside the surface, so a padded stack with a background and a border
-          is a card.
+        - Surface: `background` (a colour, a gradient or a material; see Text and display), `border` (a colour),
+          `border_width`, `corner_radius` (it clips what is inside too), and `shadow` (a blur radius; it needs a
+          `background`). Padding is inside the surface, so a padded stack with a background and a border is a card.
+        - Behaviour: `on_hover`, `animation`, `transition` (see Pointer, motion and scrolling) and `context_menu`
+          (see Context menus, confirmations and keyboard). `on_tap` works on display elements as well as buttons.
 
         Colours are theme names (`ink`, `ink2`, `ink3`, `accent`, `ok`, `warn`, `bad`, `panel`, `field`, `line`) or
         `#RRGGBB`.
@@ -197,6 +200,17 @@ public nonisolated enum AppletReference {
 
         ## Inputs
 
+        ```lua
+        ui.form{
+          ui.labeled{ "Password", ui.textfield{ id = "password", secure = true } },
+          ui.labeled{ "Retries", ui.textfield{ id = "retries", format = "number", min = 0, max = 10, value = 3 } },
+          ui.labeled{ "Start", ui.datepicker{ id = "start", components = "datetime", min = "2026-01-01" } },
+          ui.colorpicker{ "Tint", id = "tint", value = "#FF8000" },
+          ui.toggle{ "Notify", id = "notify", style = "checkbox" },
+          ui.picker{ "Mode", id = "mode", options = { "Fast", "Safe" }, style = "radio" },
+        }
+        ```
+
         - **Text field.** `secure = true` hides what is typed; `ui.get` still reads it. `style` is `rounded`
           (the default), `plain` or `search` (a magnifying glass and a clear button). With `format = "number"` the
           value is a Lua number, or `nil` while the field is empty; text that is no number goes back to the last
@@ -275,8 +289,8 @@ public nonisolated enum AppletReference {
         ```
 
         - **Taps.** `on_tap()` on a stack, grid, section, group box, text, image, badge, progress, gauge, shape or
-          lines makes the whole
-          element, padding and gaps included, a click target with a link pointer. Controls handle their own clicks.
+          lines makes the whole element, padding and gaps included, a click target with a link pointer. Controls
+          handle their own clicks.
         - **Hover.** `on_hover(inside)` on any element hears true when the pointer settles over it and false when it
           settles outside. Passing straight over an element sends nothing, so a sweep across a list stays cheap.
         - **Animation.** `animation = "default"` (or `"spring"`) on an element animates what changes inside it
@@ -300,22 +314,6 @@ public nonisolated enum AppletReference {
           and follows new lines while the person has not scrolled away. `wrap = false` keeps each line to one row;
           `empty` is what it says with no lines.
 
-        ## Ids and reading elements
-
-        - Give every input an `id` (1 to 64 characters, not starting with
-          `_`, unique in the interface). Elements without one get a positional id such as `_0.2.1`, which changes
-          when the layout does.
-        - `ui.get(id)` returns the control's current value: text for `textfield` and `texteditor`, true/false for
-          `toggle`, a number for `slider` and `stepper`, the chosen option's value for `picker`, the showing tab for
-          `tabs` and `sidebar`, true/false for a `disclosure`, the picked value for a selectable `chart` or `table`.
-          It is `nil` for an element that has not been drawn yet.
-        - `ui.element(id)` returns a table with the element's `kind`, its current `value`, and the settings it was
-          last drawn with (`label`, `placeholder`, `disabled`, ...).
-        - `ui.set(id, value)` changes a control's value; `ui.set(id, nil)` resets it to its `value` setting.
-        - `value` on an input is its starting value: after that the control keeps what the person typed. When a later
-          render passes a different `value` than the render before, the control takes the new one, so a control
-          bound to a database column follows the data.
-
         ## Context menus, confirmations and keyboard
 
         ```lua
@@ -330,10 +328,11 @@ public nonisolated enum AppletReference {
 
         - **Context menu.** `context_menu = { ... }` on any element but a chart mark opens on a secondary click. It
           holds what `ui.menu` holds (`ui.button`, `ui.divider`, `ui.menu`), with the same item settings;
-          `false` items are skipped.
-        - **Confirm.** `confirm = "Question?"` or `confirm = { title, message, action }` on a `ui.button` or a
-          menu item asks before `on_tap` runs; `on_tap` runs only if the person goes ahead. The action button is
-          `action`, else the button's title; `style = "destructive"` draws it as destructive.
+          `false` items are skipped. On a table, `row_menu` acts on the rows it opens on; a table takes one or the
+          other, not both.
+        - **Confirm.** `confirm = "Question?"` or `confirm = { title, message, action }` on a `ui.button`, a menu
+          item or a column of row buttons asks before `on_tap` runs; `on_tap` runs only if the person goes ahead.
+          The action button is `action`, else the button's title; `style = "destructive"` draws it as destructive.
         - **Alert.** `ui.alert{ title = "Saved", message = "..." }` (or `ui.alert("Saved")`) in a handler shows a
           message over the applet with an OK button. It fails in `render()`.
         - **Shortcut.** `shortcut` on a `ui.button` or a menu item: modifiers (`cmd`, `shift`, `option`,
@@ -345,6 +344,24 @@ public nonisolated enum AppletReference {
         - **Focus.** `autofocus = true` on a `textfield` or `texteditor` puts the keyboard in it when it appears,
           as when a popover opens. `ui.focus(id)` in a handler focuses one once it is showing, including one the
           render after the handler draws.
+
+        ## Ids and reading elements
+
+        - Give every input an `id` (1 to 64 characters, not starting with
+          `_`, unique in the interface). Elements without one get a positional id such as `_0.2.1`, which changes
+          when the layout does.
+        - `ui.get(id)` returns the control's current value: text for `textfield` and `texteditor`, true/false for
+          `toggle`, a number for `slider`, `stepper` and a `format = "number"` field, the chosen option's value for
+          `picker`, ISO 8601 text for `datepicker`, `#RRGGBB` for `colorpicker`, the showing tab for `tabs` and
+          `sidebar`, true/false for a `disclosure`, the picked value for a selectable `chart` or `table` (a list of
+          keys for a `selectable = "multiple"` table).
+          It is `nil` for an element that has not been drawn yet.
+        - `ui.element(id)` returns a table with the element's `kind`, its current `value`, and the settings it was
+          last drawn with (`label`, `placeholder`, `disabled`, ...).
+        - `ui.set(id, value)` changes a control's value; `ui.set(id, nil)` resets it to its `value` setting.
+        - `value` on an input is its starting value: after that the control keeps what the person typed. When a later
+          render passes a different `value` than the render before, the control takes the new one, so a control
+          bound to a database column follows the data.
 
         ## Native Metal module
 
@@ -777,8 +794,9 @@ public nonisolated enum AppletReference {
 
         ## Handlers
 
-        `on_tap()`, `on_change(value)`, `on_submit(value)`. Text and slider changes arrive a moment after the person
-        stops typing or dragging.
+        `on_tap()`, `on_change(value)`, `on_submit(value)`, `on_hover(inside)` and, on a table, `on_open(key)`.
+        Text, slider and colour changes arrive a moment after the person stops typing or dragging. A `confirm` setting
+        asks before `on_tap` runs. In a handler, `ui.alert`, `ui.focus` and `ui.scroll_to` act once it has finished.
 
         - A global `on_load()` runs after the script's top level each time the script starts, including after it is
           edited. It is a handler, so it may start runs and write files.
@@ -862,7 +880,7 @@ public nonisolated enum AppletReference {
         Not available: `io`, `os`, `package`, `load`, coroutines, `__gc`, and any file outside the project;
         the script itself reaches no network.
         Each load, handler and render may run for 2 seconds and 20 million instructions; the script may use 32 MB;
-        an interface may have 2,000 elements; a script may be 256 KB.
+        an interface may have 2,000 elements and 20,000 table cells and log lines; a script may be 256 KB.
 
         ## Errors
 
