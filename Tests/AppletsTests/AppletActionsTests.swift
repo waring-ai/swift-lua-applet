@@ -1,0 +1,248 @@
+import Foundation
+import Testing
+@testable import Applets
+
+@MainActor
+struct AppletActionsTests {
+    // MARK: - Context menus
+
+    @Test func anyElementTakesAContextMenuWhoseItemsRunTheirHandlers() async throws {
+        let session = try await load("""
+            picked = "none"
+            function render()
+              return ui.vstack{
+                ui.text{ picked, id = "picked", context_menu = {
+                  ui.button{ "Rename", id = "rename", symbol = "pencil", on_tap = function() picked = "rename" end },
+                  false,
+                  ui.divider{},
+                  ui.menu{ "More", ui.button{ "Archive", id = "archive", on_tap = function() picked = "archive" end } },
+                } },
+              }
+            end
+            """)
+        #expect(session.problem == nil)
+        let text = try #require(session.node("picked"))
+        #expect(text.contextMenu.map(\.kind) == [.button, .divider, .menu])
+        #expect(session.outline.contains("context_menu"))
+
+        session.tap(try #require(session.node("archive")))
+        try await settled { session.node("picked")?.string("label") == "archive" }
+        session.stop()
+    }
+
+    @Test func aContextMenuHoldsOnlyMenuItems() async throws {
+        let session = try await load("""
+            function render()
+              return ui.text{ "Device", context_menu = { ui.toggle{ "On" } } }
+            end
+            """)
+        #expect(session.problem?.message.contains("context_menu holds only ui.button, ui.divider and ui.menu") == true)
+        session.stop()
+    }
+
+    @Test func aContextMenuMustBeAList() async throws {
+        let session = try await load("""
+            function render()
+              return ui.text{ "Device", id = "device", context_menu = ui.button{ "Rename" } }
+            end
+            """)
+        #expect(session.problem?.message.contains("context_menu on 'device' must be a list") == true)
+        session.stop()
+    }
+
+    // MARK: - Confirmations and alerts
+
+    @Test func aConfirmedButtonRunsItsHandlerOnlyOnceThePersonGoesAhead() async throws {
+        let session = try await load("""
+            removed = 0
+            function render()
+              return ui.vstack{
+                ui.button{ "Remove", id = "remove", style = "destructive", confirm = "Remove device?",
+                  on_tap = function() removed = removed + 1 end },
+                ui.text{ tostring(removed), id = "count" },
+              }
+            end
+            """)
+        let button = try #require(session.node("remove"))
+
+        session.tap(button)
+        let question = try #require(session.confirmation)
+        #expect(question.title == "Remove device?")
+        #expect(question.action == "Remove")
+        #expect(question.isDestructive)
+        session.dismissConfirmation()
+        await session.send(nil)
+        #expect(session.node("count")?.string("label") == "0")
+
+        session.tap(button)
+        await session.confirm(try #require(session.confirmation))
+        #expect(session.confirmation == nil)
+        #expect(session.node("count")?.string("label") == "1")
+        session.stop()
+    }
+
+    @Test func aMenuItemsConfirmationCarriesItsMessageAndAction() async throws {
+        let session = try await load("""
+            function render()
+              return ui.menu{ "More", id = "more",
+                ui.button{ "Reset", id = "reset", on_tap = function() end,
+                  confirm = { title = "Reset the device?", message = "Its settings are lost.", action = "Reset All" } },
+              }
+            end
+            """)
+        session.tap(try #require(session.node("reset")))
+        let question = try #require(session.confirmation)
+        #expect(question.title == "Reset the device?")
+        #expect(question.message == "Its settings are lost.")
+        #expect(question.action == "Reset All")
+        #expect(!question.isDestructive)
+        session.stop()
+    }
+
+    @Test func confirmWorksOnlyOnButtons() async throws {
+        let session = try await load("""
+            function render() return ui.toggle{ "On", id = "on", confirm = "Sure?" } end
+            """)
+        #expect(session.problem?.message.contains("confirm on 'on' works on ui.button and menu items") == true)
+        session.stop()
+    }
+
+    @Test func aHandlerRaisesAnAlertAndRenderCannot() async throws {
+        let session = try await load("""
+            function render()
+              return ui.button{ "Check", id = "check", on_tap = function()
+                ui.alert{ title = "Device offline", message = "It last answered an hour ago." }
+              end }
+            end
+            """)
+        await session.send(AppletEvent(elementID: "check", name: "tap"))
+        #expect(session.problem == nil)
+        #expect(session.alert == AppletAlert(title: "Device offline", message: "It last answered an hour ago."))
+        session.dismissAlert()
+        #expect(session.alert == nil)
+        session.stop()
+
+        let rendering = try await load("""
+            function render() ui.alert("Hello") return ui.text{ "Hi" } end
+            """)
+        #expect(rendering.problem?.message.contains("ui.alert works only in a handler") == true)
+        rendering.stop()
+    }
+
+    // MARK: - Keyboard
+
+    @Test func shortcutsReadModifiersAndKeys() throws {
+        let save = try AppletShortcut(parsing: "cmd+shift+K", for: "save")
+        #expect(save.key == .character("k"))
+        #expect(save.modifiers == [.command, .shift])
+        #expect(try AppletShortcut(parsing: "return", for: "ok").key == .named(.return))
+        #expect(try AppletShortcut(parsing: "esc", for: "cancel").key == .named(.escape))
+        #expect(try AppletShortcut(parsing: "option+up", for: "up").modifiers == [.option])
+        #expect(throws: (any Error).self) { try AppletShortcut(parsing: "r", for: "reload") }
+        #expect(throws: (any Error).self) { try AppletShortcut(parsing: "shift+r", for: "reload") }
+        #expect(throws: (any Error).self) { try AppletShortcut(parsing: "cmd+", for: "reload") }
+        #expect(throws: (any Error).self) { try AppletShortcut(parsing: "hyper+r", for: "reload") }
+    }
+
+    @Test func anUnknownShortcutKeyFailsTheRenderAndSaysWhy() async throws {
+        let session = try await load("""
+            function render() return ui.button{ "Reload", id = "reload", shortcut = "cmd+f13" } end
+            """)
+        #expect(session.problem?.message.contains("shortcut 'cmd+f13' on 'reload': unknown key 'f13'") == true)
+        session.stop()
+
+        let toggle = try await load("""
+            function render() return ui.toggle{ "On", id = "on", shortcut = "cmd+t" } end
+            """)
+        #expect(toggle.problem?.message.contains("shortcut on 'on' works on ui.button and menu items") == true)
+        toggle.stop()
+    }
+
+    @Test func buttonsAndMenuItemsKeepTheirShortcuts() async throws {
+        let session = try await load("""
+            function render()
+              return ui.hstack{
+                ui.button{ "Save", id = "save", shortcut = "return" },
+                ui.menu{ "More", ui.button{ "Reload", id = "reload", shortcut = "cmd+r" } },
+              }
+            end
+            """)
+        #expect(session.problem == nil)
+        #expect(session.node("save")?.string("shortcut") == "return")
+        #expect(session.node("reload")?.string("shortcut") == "cmd+r")
+        session.stop()
+    }
+
+    // MARK: - Focus
+
+    @Test func aHandlerFocusesATextFieldItDrawsInAPopover() async throws {
+        let session = try await load("""
+            function render()
+              local open = ui.get("add")
+              return ui.vstack{
+                ui.popover{ "Add", id = "add", open and ui.textfield{ "Name", id = "name", autofocus = true } },
+                ui.button{ "New", id = "new", on_tap = function()
+                  ui.set("add", true)
+                  ui.focus("name")
+                end },
+              }
+            end
+            """)
+        await session.send(AppletEvent(elementID: "new", name: "tap"))
+        #expect(session.problem == nil)
+        #expect(session.node("name")?.flag("autofocus") == true)
+        let request = try #require(session.focusRequest)
+        #expect(request.elementID == "name")
+
+        session.focusTaken(request)
+        #expect(session.focusRequest == nil)
+        session.stop()
+    }
+
+    @Test func onlyTextInputsTakeFocus() async throws {
+        let session = try await load("""
+            function render()
+              return ui.button{ "Go", id = "go", on_tap = function() ui.focus("go") end }
+            end
+            """)
+        await session.send(AppletEvent(elementID: "go", name: "tap"))
+        #expect(session.problem?.message.contains("ui.focus: 'go' is a ui.button") == true)
+        #expect(session.focusRequest == nil)
+        session.stop()
+    }
+
+    @Test func aFocusRequestIsDroppedWhenItsFieldLeaves() async throws {
+        let session = try await load("""
+            showing = true
+            function render()
+              return ui.vstack{
+                showing and ui.textfield{ "Name", id = "name" },
+                ui.button{ "Focus", id = "focus", on_tap = function() ui.focus("name") end },
+                ui.button{ "Hide", id = "hide", on_tap = function() showing = false end },
+              }
+            end
+            """)
+        await session.send(AppletEvent(elementID: "focus", name: "tap"))
+        #expect(session.focusRequest?.elementID == "name")
+        await session.send(AppletEvent(elementID: "hide", name: "tap"))
+        #expect(session.focusRequest == nil)
+        session.stop()
+    }
+
+    // MARK: - Private helpers
+
+    private func load(_ source: String) async throws -> AppletSession {
+        let folder = try TemporaryFolder()
+        let script = try folder.write(source, to: "Applets/Main.lua")
+        let session = AppletSession(script: script, files: folder.url)
+        await session.reload()
+        return session
+    }
+
+    private func settled(_ condition: () -> Bool) async throws {
+        for _ in 0..<200 where !condition() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(condition())
+    }
+}

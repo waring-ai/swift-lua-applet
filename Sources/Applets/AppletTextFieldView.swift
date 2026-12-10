@@ -30,9 +30,11 @@ struct AppletTextFieldView: View {
             } else if node.flag("secure") {
                 SecureField(label, text: text, prompt: prompt)
                     .onSubmit { session.submit(node) }
+                    .modifier(AppletFocus(node: node, session: session))
             } else {
                 TextField(label, text: text, prompt: prompt)
                     .onSubmit { session.submit(node) }
+                    .modifier(AppletFocus(node: node, session: session))
             }
         }
         .labelsHidden()

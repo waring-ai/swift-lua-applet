@@ -21,7 +21,8 @@ struct AppletMenuView: View {
     }
 }
 
-/// A menu's items, drawn as menu items rather than with the settings every element takes, which a menu ignores.
+/// A menu's or a context menu's items, drawn as menu items rather than with the settings every element takes, which a
+/// menu ignores.
 struct AppletMenuItems: View {
     let items: [AppletNode]
     let session: AppletSession
@@ -45,6 +46,7 @@ struct AppletMenuItems: View {
                 } label: {
                     label
                 }
+                .modifier(AppletKeyboardShortcut(node: item))
                 .disabled(item.flag("disabled"))
             }
         }

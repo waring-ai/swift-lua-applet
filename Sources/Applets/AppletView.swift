@@ -17,6 +17,7 @@ public struct AppletView: View {
                 Rectangle().fill(theme.hair).frame(height: 0.5)
             }
             content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .modifier(AppletDialogs(session: session))
             if !session.log.isEmpty {
                 Rectangle().fill(theme.hair).frame(height: 0.5)
                 log(session.log)
@@ -153,6 +154,7 @@ struct AppletNodeView: View {
     var body: some View {
         if !node.flag("hidden") {
             element.modifier(AppletChrome(node: node, stretches: stretches))
+                .modifier(AppletContextMenu(items: node.contextMenu, session: session))
                 .modifier(AppletInteraction(node: node, session: session))
         }
     }
@@ -277,7 +279,7 @@ struct AppletNodeView: View {
                 .padding(.horizontal, 7).padding(.vertical, 2)
                 .background(Capsule().fill(tint.opacity(0.14)))
         case .button:
-            button
+            button.modifier(AppletKeyboardShortcut(node: node))
         case .menu:
             AppletMenuView(node: node, session: session)
         case .popover:
@@ -290,6 +292,7 @@ struct AppletNodeView: View {
                 .scrollContentBackground(.hidden)
                 .padding(6)
                 .frame(minHeight: node.number("min_height") ?? 80)
+                .modifier(AppletFocus(node: node, session: session))
                 .background(RoundedRectangle(cornerRadius: 6).fill(theme.field))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.line, lineWidth: 0.5))
                 .accessibilityLabel(label.isEmpty ? node.id : label)

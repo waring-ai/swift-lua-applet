@@ -35,6 +35,7 @@ struct AppletControlGroupView: View {
             } label: {
                 label
             }
+            .modifier(AppletKeyboardShortcut(node: item))
         }
     }
 }

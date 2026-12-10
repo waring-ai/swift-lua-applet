@@ -301,6 +301,36 @@ public nonisolated enum AppletReference {
           render passes a different `value` than the render before, the control takes the new one, so a control
           bound to a database column follows the data.
 
+        ## Context menus, confirmations and keyboard
+
+        ```lua
+        ui.text{ device.name, context_menu = {
+          ui.button{ "Rename", symbol = "pencil", shortcut = "cmd+r", on_tap = rename },
+          ui.divider{},
+          ui.button{ "Remove", style = "destructive", confirm = "Remove " .. device.name .. "?", on_tap = remove },
+        } }
+        ui.button{ "Reset", on_tap = reset,
+          confirm = { title = "Reset the device?", message = "Its settings are lost.", action = "Reset" } }
+        ```
+
+        - **Context menu.** `context_menu = { ... }` on any element but a chart mark opens on a secondary click. It
+          holds what `ui.menu` holds (`ui.button`, `ui.divider`, `ui.menu`), with the same item settings;
+          `false` items are skipped.
+        - **Confirm.** `confirm = "Question?"` or `confirm = { title, message, action }` on a `ui.button` or a
+          menu item asks before `on_tap` runs; `on_tap` runs only if the person goes ahead. The action button is
+          `action`, else the button's title; `style = "destructive"` draws it as destructive.
+        - **Alert.** `ui.alert{ title = "Saved", message = "..." }` (or `ui.alert("Saved")`) in a handler shows a
+          message over the applet with an OK button. It fails in `render()`.
+        - **Shortcut.** `shortcut` on a `ui.button` or a menu item: modifiers (`cmd`, `shift`, `option`,
+          `ctrl`) and a key joined by `+`, such as `"cmd+r"`, `"cmd+shift+k"`, `"return"`, `"escape"`. Keys are
+          a letter, a digit, a backtick, one of `, . / ; ' [ ] - = \` or `return`, `escape`, `delete`,
+          `deleteforward`, `tab`, `space`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup`, `pagedown`.
+          A letter, digit, symbol or space needs `cmd`, `option` or `ctrl`. An unknown key fails the render and says
+          why.
+        - **Focus.** `autofocus = true` on a `textfield` or `texteditor` puts the keyboard in it when it appears,
+          as when a popover opens. `ui.focus(id)` in a handler focuses one once it is showing, including one the
+          render after the handler draws.
+
         ## Native Metal module
 
         Applets have a Lua 5.4 `metal` global. Create a pipeline with

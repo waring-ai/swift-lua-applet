@@ -13,6 +13,7 @@ struct AppletNumberField: View {
     var body: some View {
         TextField(node.string("label") ?? "", text: $text, prompt: prompt)
             .focused($isFocused)
+            .modifier(AppletFocusTrigger(node: node, session: session, isFocused: $isFocused))
             .onAppear { text = shown }
             // Set by the script or by a clear button. While the person types, their text stays as it is.
             .onChange(of: session.value(for: node)) {

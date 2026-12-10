@@ -28,6 +28,10 @@ nonisolated struct AppletStep: Sendable {
     var timers: [Int: Double]?
     /// Where a handler last asked to scroll with `ui.scroll_to`, if it did.
     var scrollTarget: AppletScrollTarget?
+    /// The message a handler raised with `ui.alert`, the last one when it raised several.
+    var alert: AppletAlert?
+    /// The text field or editor a handler asked to focus with `ui.focus`.
+    var focus: String?
 }
 
 /// One applet's Lua interpreter, on a thread of its own.
@@ -86,6 +90,9 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
     private var timersChanged = false
     /// What `ui.scroll_to` asked for during the step under way.
     private var scrollTarget: AppletScrollTarget?
+    /// What the running handler asked to show with `ui.alert` and to focus with `ui.focus`, handed over with its step.
+    private var alert: AppletAlert?
+    private var focus: String?
 
     /// `capabilities` decides what the script may run, and so which run functions it has.
     /// `scriptFolder`, the script's folder as a path from the files' root, is where `require` looks first.
@@ -240,6 +247,10 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                 }
                 step.scrollTarget = scrollTarget
                 scrollTarget = nil
+                step.alert = alert
+                step.focus = focus
+                alert = nil
+                focus = nil
                 _ = once.resume(step)
             }
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + watchdog) { [weak self] in
@@ -565,6 +576,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             self.scrollTarget = AppletScrollTarget(id: id, anchor: anchor)
             return []
         }
+        registerInteractions(on: lua)
     }
 
     /// What `require` compiles: a Lua file of the applet's files, found as `AppletModules` says. The prelude keeps
@@ -747,6 +759,34 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         }
     }
 
+    /// `ui.alert` and `ui.focus`, which only a handler may call: drawing the interface never interrupts the person.
+    private func registerInteractions(on lua: LuaState) {
+        lua.register("alert", in: "__host") { [unowned self] arguments in
+            try self.refuseOutsideHandlers("ui.alert")
+            guard let title = arguments.first?.stringValue, !title.isEmpty else {
+                throw LuaError(kind: .host, message: "ui.alert needs title = the text to show")
+            }
+            let message = arguments.count > 1 ? arguments[1].stringValue : nil
+            self.alert = AppletAlert(title: title, message: message)
+            return []
+        }
+        lua.register("focus", in: "__host") { [unowned self] arguments in
+            try self.refuseOutsideHandlers("ui.focus")
+            guard let id = arguments.first?.stringValue else {
+                throw LuaError(kind: .host, message: "ui.focus needs the id of a textfield or texteditor")
+            }
+            // An element not drawn yet may be drawn by the render after this handler, as in a popover it opens.
+            if let kind = self.kinds[id], kind != .textfield, kind != .texteditor {
+                throw LuaError(
+                    kind: .host,
+                    message: "ui.focus: '\(id)' is a ui.\(kind.rawValue); only a textfield or texteditor takes focus"
+                )
+            }
+            self.focus = id
+            return []
+        }
+    }
+
     private func refuseOutsideHandlers(_ function: String) throws {
         guard handling else {
             throw LuaError(
@@ -861,6 +901,10 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             return AppletValue(lua: entry).map { AppletNode.Option(value: $0, label: $0.text) }
         }
         node.children = try (table.fields["children"]?.tableValue?.array ?? []).map { try Self.node(from: $0, resolveTexture: resolveTexture) }
+        node.contextMenu = try (table.fields["context_menu"]?.tableValue?.array ?? []).map {
+            try Self.node(from: $0, resolveTexture: resolveTexture)
+        }
+        try AppletShortcut.validate(node)
         if kind.isMark {
             node.points = (table.fields["points"]?.tableValue?.array ?? []).compactMap(Self.chartPoint)
         }
