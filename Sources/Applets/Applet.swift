@@ -127,6 +127,8 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
     var rows: [AppletTableRow] = []
     /// The events the script handles here: `tap`, `change`, `submit`.
     var handlers: Set<String> = []
+    /// The items of the menu a secondary click on the element opens, as in a `menu`.
+    var contextMenu: [AppletNode] = []
 
     func string(_ key: String) -> String? { props[key]?.string }
     func number(_ key: String) -> Double? { props[key]?.number }
@@ -140,6 +142,7 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
     /// The element and everything below it, parents first.
     var flattened: [AppletNode] {
         [self] + children.flatMap(\.flattened) + chartPresentation.embeddedNodes.flatMap(\.flattened)
+            + contextMenu.flatMap(\.flattened)
     }
 
     /// The tabs of a `tabs` or `sidebar` element that the person can see.

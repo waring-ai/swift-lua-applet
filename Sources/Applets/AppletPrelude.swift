@@ -52,6 +52,21 @@ nonisolated enum AppletPrelude {
           host.set(tostring(id), value)
         end
 
+        -- Raised by a handler and shown over the applet; the host refuses them outside handlers.
+        function ui.alert(spec)
+          if type(spec) == "string" then spec = { title = spec } end
+          if type(spec) ~= "table" then error("ui.alert takes { title = ..., message = ... } or a title", 2) end
+          local title, message = rawget(spec, "title") or rawget(spec, 1), rawget(spec, "message")
+          if type(title) ~= "string" or title == "" then error("ui.alert needs title = the text to show", 2) end
+          if message ~= nil and type(message) ~= "string" then error("message for ui.alert must be text", 2) end
+          host.alert(title, message)
+        end
+
+        function ui.focus(id)
+          if id == nil then error("ui.focus needs the id of a textfield or texteditor", 2) end
+          host.focus(tostring(id))
+        end
+
         function ui.element(id)
           local element = elements[tostring(id)]
           if element == nil then return nil end
@@ -353,6 +368,30 @@ nonisolated enum AppletPrelude {
           return list
         end
 
+        -- `confirm` on a button, a menu item or a column of row buttons: a question, or one with a message and the
+        -- label of the button that goes ahead. Kept as plain settings, so ui.element shows them.
+        local function confirmation(node, value, kind, id)
+          if kind ~= "button" and kind ~= "column" then
+            error("confirm on '" .. id .. "' works on ui.button and menu items, not ui." .. kind, 0)
+          end
+          if type(value) == "string" then
+            node.props.confirm = value
+            return
+          end
+          local title = type(value) == "table" and rawget(value, "title") or nil
+          if type(title) ~= "string" or title == "" then
+            error("confirm on '" .. id .. "' must be a question or { title = ..., message = ..., action = ... }", 0)
+          end
+          node.props.confirm = title
+          for _, field in ipairs({ "message", "action" }) do
+            local text = rawget(value, field)
+            if text ~= nil and type(text) ~= "string" then
+              error("confirm " .. field .. " on '" .. id .. "' must be text", 0)
+            end
+            node.props["confirm_" .. field] = text
+          end
+        end
+
         local function normalize(spec, path, state, parent, parentDimension)
           if type(spec) ~= "table" or rawget(spec, "_kind") == nil then
             error("render() must return elements made with ui.*, but found a " .. type(spec) .. " value", 0)
@@ -370,6 +409,8 @@ nonisolated enum AppletPrelude {
             error("ui." .. parent .. " holds only ui." .. holds[parent] .. "{ ... } elements, not ui." .. kind, 0)
           elseif parent == "menu" and not menuItems[kind] then
             error("ui.menu holds only ui.button, ui.divider and ui.menu, not ui." .. kind, 0)
+          elseif parent == "context_menu" and not menuItems[kind] then
+            error("context_menu holds only ui.button, ui.divider and ui.menu, not ui." .. kind, 0)
           end
           local data, fn
           local id = rawget(spec, "id")
@@ -413,6 +454,26 @@ nonisolated enum AppletPrelude {
               elseif kind == "canvas" and key == "texture" then
                 state.textures[id] = value
                 node.props.texture = id
+              elseif key == "context_menu" then
+                if marks[kind] then error("context_menu on '" .. id .. "' does not apply to a chart mark", 0) end
+                if type(value) ~= "table" or rawget(value, "_kind") ~= nil then
+                  error("context_menu on '" .. id .. "' must be a list such as { ui.button{ ... }, ui.divider{} }", 0)
+                end
+                local count = 0
+                for position in next, value do
+                  if math.type(position) == "integer" and position > count then count = position end
+                end
+                node.context_menu = {}
+                for position = 1, count do
+                  local item = rawget(value, position)
+                  if item then
+                    local index = #node.context_menu
+                    local itemPath = path .. ".context_menu." .. index
+                    node.context_menu[index + 1] = normalize(item, itemPath, state, "context_menu")
+                  end
+                end
+              elseif key == "confirm" then
+                confirmation(node, value, kind, id)
               elseif key == "options" then
                 if type(value) ~= "table" then error("options on '" .. id .. "' must be a list", 0) end
                 node.options = value

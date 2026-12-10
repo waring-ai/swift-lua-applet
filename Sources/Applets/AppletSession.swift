@@ -27,6 +27,13 @@ public final class AppletSession {
     private(set) var log: [AppletLogLine] = []
     /// The runs the script asked for, waiting, running and lately finished, by id.
     private(set) var runs: [Int: AppletRun] = [:]
+    /// The question a `confirm` setting asks before its handler runs, while it is waiting for an answer.
+    private(set) var confirmation: AppletConfirmation?
+    /// The message a handler raised with `ui.alert`, until the person dismisses it.
+    private(set) var alert: AppletAlert?
+    /// The text field or editor a handler asked to focus, until it has.
+    private(set) var focusRequest: AppletFocusRequest?
+    @ObservationIgnored private var nextFocusSerial = 1
 
     @ObservationIgnored private let stateStore: AppletStateStore
     @ObservationIgnored private let configure: AppletConfiguration
@@ -300,6 +307,7 @@ public final class AppletSession {
         }
         problem = step.problem
         log = Array((log + step.log).suffix(AppletRuntime.maxLogLines))
+        takeInteractions(from: step)
         if step.isDead {
             runtime = nil
             stopTimers()
@@ -531,14 +539,54 @@ public final class AppletSession {
         plotUpdates[id] = nil
     }
 
-    /// The person clicked `node`. A table's button column hands over the key of the row it was clicked in.
+    /// The person clicked `node`. A table's button column hands over the key of the row it was clicked in. An
+    /// element with a `confirm` setting asks first, and its handler runs only once the person goes ahead.
     func tap(_ node: AppletNode, value: AppletValue = .null) {
         guard node.handlers.contains("tap") else { return }
-        Task { await send(AppletEvent(elementID: node.id, name: "tap", value: value)) }
+        let event = AppletEvent(elementID: node.id, name: "tap", value: value)
+        if let confirmation = AppletConfirmation(node, event: event) {
+            self.confirmation = confirmation
+            return
+        }
+        Task { await send(event) }
     }
 
     func submit(_ node: AppletNode) {
         guard node.handlers.contains("submit") else { return }
         Task { await send(AppletEvent(elementID: node.id, name: "submit", value: values[node.id] ?? .null)) }
+    }
+
+    // MARK: - Confirmations, alerts and focus
+
+    /// The person went ahead with `confirmation`: its handler runs.
+    func confirm(_ confirmation: AppletConfirmation) async {
+        if self.confirmation == confirmation { self.confirmation = nil }
+        await send(confirmation.event)
+    }
+
+    /// The person turned the question down, or it closed: the handler does not run.
+    func dismissConfirmation() {
+        confirmation = nil
+    }
+
+    func dismissAlert() {
+        alert = nil
+    }
+
+    /// The field `request` named has the keyboard, so the request is done with.
+    func focusTaken(_ request: AppletFocusRequest) {
+        if focusRequest == request { focusRequest = nil }
+    }
+
+    private func takeInteractions(from step: AppletStep) {
+        if let alert = step.alert { self.alert = alert }
+        if let id = step.focus {
+            focusRequest = AppletFocusRequest(elementID: id, serial: nextFocusSerial)
+            nextFocusSerial += 1
+        } else if let request = focusRequest, let tree = step.tree,
+                  !tree.flattened.contains(where: { $0.id == request.elementID }) {
+            // The field left the interface before it could take the keyboard; a later one by that id should not.
+            focusRequest = nil
+        }
     }
 }

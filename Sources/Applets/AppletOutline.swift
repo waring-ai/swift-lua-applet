@@ -24,7 +24,7 @@ nonisolated enum AppletOutline {
             } else if node.kind == .progress, let value = node.number("value") {
                 line += " value=" + AppletValue.format(value)
             }
-            for key in ["title", "placeholder", "symbol", "group", "field", "subtitle", "key"] {
+            for key in ["title", "placeholder", "symbol", "group", "field", "subtitle", "key", "shortcut", "confirm"] {
                 if let text = node.string(key) { line += " \(key)=" + quoted(text) }
             }
             if !node.options.isEmpty { line += " options=[" + node.options.map(\.value.text).joined(separator: ", ") + "]" }
@@ -34,6 +34,10 @@ nonisolated enum AppletOutline {
             if !node.handlers.isEmpty { line += " [" + node.handlers.sorted().joined(separator: ", ") + "]" }
             lines.append(line)
             node.children.forEach { visit($0, depth: depth + 1) }
+            if !node.contextMenu.isEmpty {
+                lines.append(String(repeating: "  ", count: depth + 1) + "context_menu")
+                node.contextMenu.forEach { visit($0, depth: depth + 2) }
+            }
         }
         visit(tree, depth: 0)
         if skipped > 0 { lines.append("… \(skipped) more elements") }
