@@ -13,6 +13,8 @@ nonisolated enum AppletValue: Hashable, Sendable {
     case chartPoints([AppletValue])
     case chartGesture([String: AppletValue])
     case chartPoint(mark: String, row: Int, x: AppletChartValue, y: AppletChartValue, z: AppletChartValue? = nil)
+    /// Several plain values, such as the keys of the rows picked in a table that takes several.
+    case list([AppletValue])
 
     var string: String? {
         if case .string(let value) = self { return value }
@@ -43,6 +45,7 @@ nonisolated enum AppletValue: Hashable, Sendable {
         case .chartPoints(let points): points.map(\.text).joined(separator: ", ")
         case .chartGesture(let fields): fields.keys.sorted().compactMap { fields[$0]?.text }.joined(separator: ", ")
         case .chartPoint(_, _, let x, let y, let z): [x.label, y.label, z?.label].compactMap { $0 }.joined(separator: ", ")
+        case .list(let items): items.map(\.text).joined(separator: ", ")
         }
     }
 
@@ -170,6 +173,8 @@ nonisolated struct AppletTableRow: Identifiable, Hashable, Sendable {
     var cells: [AppletValue]
     /// The second line under each cell, for the columns that name a `subtitle` field; `.null` elsewhere.
     var subtitles: [AppletValue] = []
+    /// The rows under this one, when the table names a `children` field and this row has some.
+    var children: [AppletTableRow]?
 }
 
 /// One value on a chart axis.

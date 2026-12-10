@@ -36,6 +36,8 @@ public final class AppletSession {
     /// The text field or editor a handler asked to focus, until it has.
     private(set) var focusRequest: AppletFocusRequest?
     @ObservationIgnored private var nextFocusSerial = 1
+    /// The columns the person hid and moved in each customizable table, kept while the session lives.
+    let tableColumns = AppletTableColumns()
 
     @ObservationIgnored private let stateStore: AppletStateStore
     @ObservationIgnored private let configure: AppletConfiguration
@@ -308,6 +310,7 @@ public final class AppletSession {
             let positions = nodes.flatMap(AppletChartAxisOptions.axes).compactMap(\.scrollID)
             let cameraIDs = nodes.compactMap(AppletChartCamera.bindingID)
             let live = Set(nodes.filter(\.kind.holdsValue).map(\.id)).union(positions).union(cameraIDs)
+                .union(nodes.compactMap(AppletTableSort.valueID))
             values = values.filter { live.contains($0.key) }
         }
         if let target = step.scrollTarget, let tree {
@@ -520,6 +523,14 @@ public final class AppletSession {
             pendingChanges[node.id] = nil
             await send(AppletEvent(elementID: node.id, name: "change", value: values[node.id] ?? .null))
         }
+    }
+
+    /// The person sorted a table. The sort is kept with the values, where `ui.sort` reads it, and the applet draws
+    /// again so that `render()` can show it.
+    func setTableSort(_ sort: AppletValue, for table: AppletNode) {
+        guard let id = AppletTableSort.valueID(of: table), values[id] != sort else { return }
+        values[id] = sort
+        refresh()
     }
 
     /// Keep only the latest sample for each continuous handler while Lua processes the previous one.
