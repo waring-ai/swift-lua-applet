@@ -20,7 +20,9 @@ nonisolated enum AppletOutline {
             if let label = node.string("label") { line += " " + quoted(label) }
             if node.kind.holdsValue, let start = AppletRuntime.initialValue(for: node) {
                 let value = values[node.id] ?? start
-                line += " value=" + (value.string.map(quoted) ?? value.text)
+                // A secure field's text stays out of what an agent reads back.
+                let shown = node.flag("secure") && value != .string("") ? quoted("•••") : value.string.map(quoted) ?? value.text
+                line += " value=" + shown
             } else if node.kind == .progress, let value = node.number("value") {
                 line += " value=" + AppletValue.format(value)
             }

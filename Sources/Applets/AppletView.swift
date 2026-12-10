@@ -281,11 +281,7 @@ struct AppletNodeView: View {
         case .popover:
             AppletPopoverView(node: node, session: session)
         case .textfield:
-            TextField(label, text: textBinding, prompt: node.string("placeholder").map { Text($0) })
-                .textFieldStyle(.roundedBorder)
-                .labelsHidden()
-                .accessibilityLabel(label.isEmpty ? node.string("placeholder") ?? node.id : label)
-                .onSubmit { session.submit(node) }
+            AppletTextFieldView(node: node, session: session)
         case .texteditor:
             TextEditor(text: textBinding)
                 .font(.system(size: 12.5))
@@ -300,6 +296,7 @@ struct AppletNodeView: View {
                 get: { session.value(for: node).bool ?? false },
                 set: { session.setValue(.bool($0), for: node) }
             ))
+            .modifier(AppletToggleStyle(name: node.string("style")))
         case .picker:
             picker
         case .slider:
@@ -308,6 +305,12 @@ struct AppletNodeView: View {
             Stepper(value: numberBinding, in: range, step: step ?? 1) {
                 Text(label.isEmpty ? AppletValue.format(numberBinding.wrappedValue) : "\(label): \(AppletValue.format(numberBinding.wrappedValue))")
             }
+        case .datepicker:
+            AppletDatePickerView(node: node, session: session)
+        case .colorpicker:
+            AppletColorPickerView(node: node, session: session)
+        case .controlgroup:
+            AppletControlGroupView(node: node, session: session)
         case .chart:
             AppletChartView(node: node, session: session)
         case .bar, .line, .area, .point, .rule, .sector, .rectangle, .surface:
@@ -364,10 +367,11 @@ struct AppletNodeView: View {
         let choices = Picker(label, selection: selection) {
             ForEach(node.options, id: \.self) { Text($0.label).tag($0.value) }
         }
-        if node.string("style") == "segmented" {
-            choices.pickerStyle(.segmented).labelsHidden()
-        } else {
-            choices.pickerStyle(.menu)
+        switch node.string("style") {
+        case "segmented": choices.pickerStyle(.segmented).labelsHidden()
+        case "radio": choices.pickerStyle(.radioGroup)
+        case "inline": choices.pickerStyle(.inline)
+        default: choices.pickerStyle(.menu)
         }
     }
 

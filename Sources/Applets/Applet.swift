@@ -60,6 +60,7 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
         case tabs, sidebar, tab, disclosure, table, column
         case text, image, progress, badge, canvas
         case button, textfield, texteditor, toggle, picker, slider, stepper, menu, popover
+        case datepicker, colorpicker, controlgroup
         case chart, bar, line, area, point, rule, sector, rectangle, surface
 
         /// Kinds whose current value lives in the session and can be read with `ui.get`. Tabs
@@ -69,6 +70,7 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
             switch self {
             case .textfield, .texteditor, .toggle, .picker, .slider, .stepper, .chart: true
             case .tabs, .sidebar, .disclosure, .popover, .table: true
+            case .datepicker, .colorpicker: true
             default: false
             }
         }

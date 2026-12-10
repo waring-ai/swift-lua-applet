@@ -896,6 +896,8 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                 throw LuaError(kind: .host, message: "ui.canvas '\(id)' takes no children")
             }
         }
+        if kind == .datepicker { try AppletDateValue.validate(node) }
+        if kind == .colorpicker { try AppletColorValue.validate(node) }
         if kind == .grid {
             // Checked here so that widths the grid cannot use fail the render and say why.
             _ = try AppletGrid.tracks(node.props["columns"], of: id)
@@ -938,7 +940,10 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
     static func initialValue(for node: AppletNode) -> AppletValue? {
         let given = node.props["value"]
         switch node.kind {
+        case .textfield where node.string("format") == "number": return AppletNumberEntry.initialValue(for: node)
         case .textfield, .texteditor: return .string(given.map(\.text) ?? "")
+        case .datepicker: return AppletDateValue.initialValue(for: node)
+        case .colorpicker: return AppletColorValue.initialValue(for: node)
         case .toggle: return .bool(given?.bool ?? false)
         case .slider, .stepper: return .number(given?.number ?? node.number("min") ?? 0)
         case .picker: return given ?? node.options.first?.value ?? .null

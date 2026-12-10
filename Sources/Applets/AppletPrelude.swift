@@ -20,6 +20,7 @@ nonisolated enum AppletPrelude {
           "tabs", "sidebar", "tab", "disclosure", "table", "column",
           "text", "image", "progress", "badge", "canvas",
           "button", "textfield", "texteditor", "toggle", "picker", "slider", "stepper", "menu", "popover",
+          "datepicker", "colorpicker", "controlgroup",
           "chart", "bar", "line", "area", "point", "rule", "sector", "rectangle", "surface",
         }
         local marks = { bar = true, line = true, area = true, point = true, rule = true, sector = true, rectangle = true, surface = true }
@@ -28,6 +29,8 @@ nonisolated enum AppletPrelude {
         local homes = { tab = "ui.tabs{ ... } or ui.sidebar{ ... }", column = "ui.table{ ... }" }
         -- A menu lists actions: buttons, the dividers between them, and menus within it.
         local menuItems = { button = true, divider = true, menu = true }
+        -- A control group joins buttons and menus into one control.
+        local groupItems = { button = true, menu = true }
         local events = { on_tap = "tap", on_change = "change", on_submit = "submit" }
 
         ui = {}
@@ -370,6 +373,8 @@ nonisolated enum AppletPrelude {
             error("ui." .. parent .. " holds only ui." .. holds[parent] .. "{ ... } elements, not ui." .. kind, 0)
           elseif parent == "menu" and not menuItems[kind] then
             error("ui.menu holds only ui.button, ui.divider and ui.menu, not ui." .. kind, 0)
+          elseif parent == "controlgroup" and not groupItems[kind] then
+            error("ui.controlgroup holds only ui.button and ui.menu, not ui." .. kind, 0)
           end
           local data, fn
           local id = rawget(spec, "id")

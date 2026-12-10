@@ -495,6 +495,7 @@ public final class AppletSession {
         guard node.handlers.contains("change") || node.kind.rendersOnChange else { return }
         pendingChanges[node.id]?.cancel()
         let settles = node.kind == .textfield || node.kind == .texteditor || node.kind == .slider
+            || node.kind == .colorpicker
         pendingChanges[node.id] = Task { [weak self] in
             if settles { try? await Task.sleep(for: .milliseconds(250)) }
             guard !Task.isCancelled, let self else { return }

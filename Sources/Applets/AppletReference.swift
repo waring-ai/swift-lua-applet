@@ -83,6 +83,9 @@ public nonisolated enum AppletReference {
         | `picker` | label | `options` (`{"a", "b"}` or `{{value = 1, label = "One"}}`), `value`, `style` (`menu`, `segmented`), `on_change` |
         | `slider` | label | `min`, `max`, `step`, `value`, `on_change` |
         | `stepper` | label | `min`, `max`, `step`, `value`, `on_change` |
+        | `datepicker` | label | `components` (`date`, `time`, `datetime`), `style` (`compact`, `field`, `graphical`), `min`, `max`, `value`, `on_change` |
+        | `colorpicker` | label | `value` (`#RRGGBB`), `supports_opacity`, `on_change` |
+        | `controlgroup` | label | `ui.button` and `ui.menu` children, drawn joined |
         | `chart` | | marks as children; see Charts |
 
         Every element also takes:
@@ -170,6 +173,24 @@ public nonisolated enum AppletReference {
           A column with a `symbol` and an `on_tap` is a button in each row; `on_tap(key)` gets the row's key.
         - Showing another tab, picking a row and opening a disclosure each render the applet again, after
           `on_change(value)` if there is one, so `render()` can read them with `ui.get` and build only what shows.
+
+        ## Inputs
+
+        - **Text field.** `secure = true` hides what is typed; `ui.get` still reads it. `style` is `rounded`
+          (the default), `plain` or `search` (a magnifying glass and a clear button). With `format = "number"` the
+          value is a Lua number, or `nil` while the field is empty; text that is no number goes back to the last
+          number when the person presses Return or leaves the field, and `min` and `max` bound it.
+        - **Toggle.** `style` is `switch`, `checkbox` or `button` (a button that stays pressed while on).
+        - **Picker.** `style` is also `radio` (a column of radio buttons) or `inline` (every option showing).
+        - **Date picker.** The value is ISO 8601 text in local time: `"2026-12-10"` for `components = "date"` (the
+          default), `"14:30:00"` for `"time"` and `"2026-12-10T14:30:00"` for `"datetime"`. `value`, `min` and
+          `max` take any of these shapes (seconds may be left out). Without a `value` it shows now and `ui.get` is
+          `nil` until the person picks.
+        - **Colour picker.** `ui.colorpicker{ "Tint", id = "tint", value = "#FF8000" }` opens the system colour panel.
+          The value is upper-case `#RRGGBB`, or `#RRGGBBAA` with `supports_opacity = true`; black when no `value`.
+          `on_change` hears it a moment after the person stops dragging.
+        - **Control group.** `ui.controlgroup{ ui.button{ symbol = "chevron.left", on_tap = back },
+          ui.button{ symbol = "chevron.right", on_tap = forward } }` joins its buttons and menus into one control.
 
         ## Ids and reading elements
 

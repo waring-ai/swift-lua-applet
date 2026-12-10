@@ -22,7 +22,7 @@ struct AppletMenuView: View {
 }
 
 /// A menu's items, drawn as menu items rather than with the settings every element takes, which a menu ignores.
-private struct AppletMenuItems: View {
+struct AppletMenuItems: View {
     let items: [AppletNode]
     let session: AppletSession
 
