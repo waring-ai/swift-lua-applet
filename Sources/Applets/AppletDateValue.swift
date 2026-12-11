@@ -27,26 +27,33 @@ nonisolated enum AppletDateValue {
         "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd", "HH:mm:ss", "HH:mm",
     ]
 
-    /// The moment `text` names in local time. A time of day alone falls on `day`.
-    static func date(from text: String?, on day: Date = Date()) -> Date? {
+    /// The moment `text` names in `timeZone`. A time of day alone falls on `day`.
+    ///
+    /// The text is read in UTC, where every wall-clock time exists, and only then placed in `timeZone`. Read
+    /// directly in a zone whose clocks skip midnight on the day daylight saving starts, such as America/Santiago,
+    /// a strict formatter finds no such moment and a date the person picked would read as nothing. The calendar
+    /// moves a skipped time forward to the first one that exists instead, which still falls on the same day.
+    static func date(from text: String?, on day: Date = Date(), in timeZone: TimeZone = .current) -> Date? {
         guard let text = text?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
+        let utc = TimeZone(identifier: "UTC") ?? .gmt
         for pattern in patterns {
-            guard let parsed = formatter(pattern).date(from: text) else { continue }
-            guard !pattern.hasPrefix("yyyy") else { return parsed }
-            let calendar = gregorian
-            var parts = calendar.dateComponents([.year, .month, .day], from: day)
-            let time = calendar.dateComponents([.hour, .minute, .second], from: parsed)
+            guard let parsed = formatter(pattern, in: utc).date(from: text) else { continue }
+            let local = calendar(in: timeZone)
+            var parts = pattern.hasPrefix("yyyy")
+                ? calendar(in: utc).dateComponents([.year, .month, .day], from: parsed)
+                : local.dateComponents([.year, .month, .day], from: day)
+            let time = calendar(in: utc).dateComponents([.hour, .minute, .second], from: parsed)
             parts.hour = time.hour
             parts.minute = time.minute
             parts.second = time.second
-            return calendar.date(from: parts)
+            return local.date(from: parts)
         }
         return nil
     }
 
-    /// `date` as the value of a picker showing `components`.
-    static func text(for date: Date, _ components: Components) -> String {
-        formatter(components.pattern).string(from: date)
+    /// `date` as the value of a picker showing `components`, in `timeZone`.
+    static func text(for date: Date, _ components: Components, in timeZone: TimeZone = .current) -> String {
+        formatter(components.pattern, in: timeZone).string(from: date)
     }
 
     /// The picker's `value` setting written the way the picker itself writes it, or nil when it has none, so a
@@ -77,19 +84,19 @@ nonisolated enum AppletDateValue {
         }
     }
 
-    private static var gregorian: Calendar {
+    private static func calendar(in timeZone: TimeZone) -> Calendar {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
+        calendar.timeZone = timeZone
         return calendar
     }
 
-    /// A strict formatter for one pattern in local time. Built for each call because `DateFormatter` is not
+    /// A strict formatter for one pattern in `timeZone`. Built for each call because `DateFormatter` is not
     /// safe to share between the interpreter's thread and the main actor.
-    private static func formatter(_ pattern: String) -> DateFormatter {
+    private static func formatter(_ pattern: String, in timeZone: TimeZone) -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = gregorian
-        formatter.timeZone = .current
+        formatter.calendar = calendar(in: timeZone)
+        formatter.timeZone = timeZone
         formatter.isLenient = false
         formatter.dateFormat = pattern
         return formatter

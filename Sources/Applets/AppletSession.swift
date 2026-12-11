@@ -319,6 +319,7 @@ public final class AppletSession {
                 .union(nodes.compactMap(AppletTableSort.valueID))
             values = values.filter { live.contains($0.key) }
             if let confirmation, !confirmation.isAsked(in: tree) { self.confirmation = nil }
+            hovers.keep(Set(nodes.filter { $0.handlers.contains("hover") }.map(\.id)))
         }
         if let target = step.scrollTarget, let tree {
             // An id the interface does not have scrolls nowhere, as SwiftUI would.

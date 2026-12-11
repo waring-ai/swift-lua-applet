@@ -13,8 +13,8 @@ nonisolated struct AppletConfirmation: Hashable, Sendable {
     var event: AppletEvent
     /// Which load of the script asked, so a question asked before the script started over runs nothing after.
     var load = 0
-    /// The settings of the element that asked, to tell it from another element given its id by a later render.
-    private var settings: [String: AppletValue]
+    /// The kind of element that asked, to tell it from another element given its id by a later render.
+    private var kind: AppletNode.Kind
 
     /// Nil when `node` asks for no confirmation.
     init?(_ node: AppletNode, event: AppletEvent) {
@@ -25,17 +25,21 @@ nonisolated struct AppletConfirmation: Hashable, Sendable {
         action = node.string("confirm_action") ?? (label.isEmpty ? "Confirm" : label)
         isDestructive = node.string("style") == "destructive"
         self.event = event
-        settings = node.props
+        kind = node.kind
     }
 
     /// Whether the element that asked is still in `tree` and still asks the same. A render that gave its id to
-    /// another element, such as a positional id now naming the next row of a list, means going ahead would run a
-    /// handler the person was not asked about.
+    /// another kind of element, or changed the question or the action, means going ahead would run a handler the
+    /// person was not asked about. Other settings, such as help text or a live count in the message, may change
+    /// while the dialog is open without closing it.
     func isAsked(in tree: AppletNode) -> Bool {
         guard let node = tree.flattened.first(where: { $0.id == event.elementID }),
               node.handlers.contains(event.name),
-              var asked = AppletConfirmation(node, event: event) else { return false }
-        asked.load = load
-        return asked == self
+              let asked = AppletConfirmation(node, event: event) else { return false }
+        return asked.kind == kind
+            && asked.title == title
+            && asked.action == action
+            && asked.isDestructive == isDestructive
+            && asked.event == event
     }
 }

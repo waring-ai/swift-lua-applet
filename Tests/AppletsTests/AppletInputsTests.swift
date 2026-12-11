@@ -69,6 +69,16 @@ struct AppletInputsTests {
         #expect(AppletDateValue.date(from: "") == nil)
     }
 
+    @Test func aDateReadsOnTheDayItsZoneSkipsMidnight() throws {
+        // Daylight saving starts at midnight on 6 September 2026 in Santiago, so 00:00 does not exist that day.
+        let santiago = try #require(TimeZone(identifier: "America/Santiago"))
+        let moment = try #require(AppletDateValue.date(from: "2026-09-06", in: santiago))
+        #expect(AppletDateValue.text(for: moment, .date, in: santiago) == "2026-09-06")
+        let skipped = try #require(AppletDateValue.date(from: "2026-09-06T00:30:00", in: santiago))
+        #expect(AppletDateValue.text(for: skipped, .date, in: santiago) == "2026-09-06")
+        #expect(AppletDateValue.date(from: "2026-02-30", in: santiago) == nil)
+    }
+
     // MARK: - Colour pickers
 
     @Test func aColorPickerHoldsHexAndReportsChanges() async throws {

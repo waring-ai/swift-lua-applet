@@ -22,15 +22,20 @@ nonisolated struct AppletTableSelection: Sendable {
     /// The table's value before anyone picks a row: the `value` the script gave, or nothing picked. Nil when the
     /// table takes no picks.
     func initialValue(_ given: AppletValue?) -> AppletValue? {
-        switch mode {
-        case .none: nil
-        case .single: given ?? .null
-        case .multiple:
-            switch given {
-            case .list(let keys): .list(keys)
-            case nil, .null: .list([])
-            case let key?: .list([key])
-            }
+        mode == .none ? nil : fitted(given ?? .null)
+    }
+
+    /// `value` in the shape this table's value takes: one key, or the list of keys in a table that takes several.
+    /// A list set while the table was not drawn, or a key kept from when it took one row, would otherwise reach
+    /// `ui.get` and `on_change` in a shape the script does not expect.
+    func fitted(_ value: AppletValue) -> AppletValue {
+        switch (mode, value) {
+        case (.none, _): value
+        case (.single, .list(let keys)): keys.first ?? .null
+        case (.single, _): value
+        case (.multiple, .list): value
+        case (.multiple, .null): .list([])
+        case (.multiple, _): .list([value])
         }
     }
 

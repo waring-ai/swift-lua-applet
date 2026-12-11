@@ -343,7 +343,9 @@ nonisolated enum AppletPrelude {
             if column.props.field == nil and column.props.symbol ~= nil then
               for _, event in ipairs(column.handlers) do isButton = isButton or event == "tap" end
             end
-            if wanted and not isButton and type(field) == "string" and field ~= "" then sortable[field] = true end
+            -- The table sorts only by the columns it shows, so ui.sort must not name a hidden one.
+            local shown = column.props.hidden ~= true
+            if wanted and shown and not isButton and type(field) == "string" and field ~= "" then sortable[field] = true end
             -- A column of buttons shows no field of its own.
             if field == nil and column.props.symbol ~= nil then field = false end
             if field ~= false and type(field) ~= "string" then

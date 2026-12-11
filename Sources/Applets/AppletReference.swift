@@ -185,10 +185,11 @@ public nonisolated enum AppletReference {
           empty cells last, and picked rows stay picked. `sort = "field"` and `sort_order = "descending"` set the
           first order; they sort only by a column that sorts. `ui.sort(id)` is the order the table showed when the
           applet last rendered, `{ field = "size", ascending = true }`, or `nil` when it showed none or has not
-          been drawn yet; a new sort renders again.
+          been drawn yet; a new sort renders again. A `hidden` column does not sort.
         - **Table picks.** `selectable = "multiple"` lets the person pick several rows: `ui.get(id)` and
           `on_change(keys)` get the list of their keys (`{}` for none). `value = { "a", "b" }` starts with those
-          rows picked and `ui.set(id, { ... })` picks others.
+          rows picked and `ui.set(id, { ... })` picks others, even before the table is drawn. A table with
+          `selectable = true` takes one key: a list for it is an error.
         - **Row actions.** `on_open(key)` runs on a double-click or Return on a row. `row_menu = { ui.button{ "Remove",
           on_tap = function(key) ... end }, ui.divider{}, ... }` is what a right-click on a row offers; each item's
           `on_tap` gets the row's key. In a `selectable = "multiple"` table both get the list of keys instead.
@@ -295,6 +296,8 @@ public nonisolated enum AppletReference {
           handle their own clicks.
         - **Hover.** `on_hover(inside)` on an element hears true when the pointer settles over it and false when it
           settles outside. Passing straight over an element sends nothing, so a sweep across a list stays cheap.
+          An element that leaves the interface hears no false, so a handler that removes one clears its hover state
+          itself. Give hovered rows ids from their data, as above: a positional id passes to the next row.
           Columns, menu items, a `controlgroup`'s items and a `section` directly in a `form` are drawn by what holds
           them, so they take no `on_hover` or `context_menu`, and such a section is no `ui.scroll_to` target.
         - **Animation.** `animation = "default"` (or `"spring"`) on an element animates what changes inside it

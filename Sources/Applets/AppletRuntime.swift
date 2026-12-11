@@ -69,6 +69,8 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
     private var writes: [String: AppletValue] = [:]
     private var log: [AppletLogLine] = []
     private var kinds: [String: AppletNode.Kind] = [:]
+    /// The tables of the last render that take several rows, so `ui.set` can refuse a list for one that takes one.
+    private var multipleTables: Set<String> = []
     private var chartCameraIDs: Set<String> = []
     private var chartSelectionInputs: [String: AppletChartSelection.Input] = [:]
     private var given: [String: AppletValue] = [:]
@@ -414,6 +416,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             }
             var initial: [String: AppletValue] = [:]
             var kinds: [String: AppletNode.Kind] = [:]
+            var multipleTables: Set<String> = []
             var cameraIDs: Set<String> = []
             var selectionInputs: [String: AppletChartSelection.Input] = [:]
             var given: [String: AppletValue] = [:]
@@ -421,6 +424,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             var ids = Set(nodes.map(\.id))
             for node in nodes {
                 kinds[node.id] = node.kind
+                if node.kind == .table, AppletTableSelection(node).mode == .multiple { multipleTables.insert(node.id) }
                 if node.kind == .chart { selectionInputs[node.id] = AppletChartSelection.Input(node) }
                 if let id = AppletChartCamera.bindingID(of: node) {
                     guard ids.insert(id).inserted else {
@@ -466,8 +470,16 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                     writes[node.id] = start
                     values[node.id] = start
                 }
+                if node.kind == .table, let current = values[node.id] {
+                    let fitted = AppletTableSelection(node).fitted(current)
+                    if fitted != current {
+                        writes[node.id] = fitted
+                        values[node.id] = fitted
+                    }
+                }
             }
             self.kinds = kinds
+            self.multipleTables = multipleTables
             chartCameraIDs = cameraIDs
             chartSelectionInputs = selectionInputs
             self.given = given
@@ -532,9 +544,8 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                     throw LuaError(kind: .host, message: "ui.set got an invalid selection for chart '\(id)'")
                 }
                 value = selection
-            } else if self.kinds[id] == .table, let table = raw.tableValue {
-                // A table that takes several rows is set to the list of their keys.
-                value = .list(table.array.compactMap(AppletValue.init(lua:)))
+            } else if let table = raw.tableValue {
+                value = try self.selectionKeys(table, for: id)
             } else if let plain = AppletValue(lua: raw) {
                 value = plain
             } else {
@@ -790,6 +801,27 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         }
     }
 
+    /// The keys `ui.set` gives a table that takes several rows. A table the last render did not draw, such as one
+    /// on another tab or one render() has yet to draw, may take them too; the render that draws it fits them to the
+    /// table.
+    private func selectionKeys(_ table: LuaTable, for id: String) throws -> AppletValue {
+        if let kind = kinds[id], kind != .table || !multipleTables.contains(id) {
+            throw LuaError(
+                kind: .host,
+                message: "ui.set takes a list of keys only for a ui.table with selectable = \"multiple\"; "
+                    + "'\(id)' is not one"
+            )
+        }
+        guard table.fields.isEmpty else {
+            throw LuaError(kind: .host, message: "ui.set needs a list of row keys for table '\(id)'")
+        }
+        let keys = table.array.compactMap(AppletValue.init(lua:))
+        guard keys.count == table.array.count, !keys.contains(.null) else {
+            throw LuaError(kind: .host, message: "ui.set needs a list of row keys for table '\(id)': text or numbers")
+        }
+        return .list(keys)
+    }
+
     private func refuseOutsideHandlers(_ function: String) throws {
         guard handling else {
             throw LuaError(
@@ -1008,6 +1040,13 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                 node.rows = AppletTableRow.nested(node.rows, parents: parents.map { Int($0.doubleValue ?? 0) })
             }
             if let picked = table.fields["selection_value"]?.tableValue?.array {
+                guard AppletTableSelection(node).mode == .multiple else {
+                    throw LuaError(
+                        kind: .host,
+                        message: "value on ui.table '\(node.id)' takes a list of keys only with "
+                            + "selectable = \"multiple\""
+                    )
+                }
                 node.props["value"] = .list(picked.map(cell))
             }
             // A column of nothing but numbers lines them up on the right unless the script chose.

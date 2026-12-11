@@ -36,6 +36,22 @@ struct AppletInteractionTests {
         session.stop()
     }
 
+    @Test func anElementThatLeftTheInterfaceIsForgottenSoTheNextOneWithItsIdEnters() async throws {
+        let throttle = AppletHoverThrottle()
+        var heard: [String] = []
+        let deliver: @MainActor (String, Bool) async -> Void = { id, inside in heard.append("\(id)=\(inside)") }
+
+        throttle.update("_0.1", inside: true, deliver: deliver)
+        try await settled { heard == ["_0.1=true"] }
+        // The row under the pointer went away, so SwiftUI never says the pointer left it. Its id is kept by the
+        // elements still drawn with on_hover only.
+        throttle.keep(["_0.2"])
+        throttle.update("_0.1", inside: true, deliver: deliver)
+        try await settled { heard == ["_0.1=true", "_0.1=true"] }
+        #expect(heard == ["_0.1=true", "_0.1=true"])
+        throttle.cancel()
+    }
+
     @Test func hoverHandsTheScriptOneChangeAtATimeWhateverThePointerCrosses() async throws {
         let throttle = AppletHoverThrottle()
         var heard: [String] = []

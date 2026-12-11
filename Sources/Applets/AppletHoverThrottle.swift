@@ -52,6 +52,15 @@ final class AppletHoverThrottle {
         }
     }
 
+    /// Forgets the elements that are no longer drawn with an `on_hover`, given the ids of those that are. SwiftUI
+    /// reports no exit for a view that goes away under the pointer, so without this an element removed while hovered
+    /// would stay inside here, and a later element given its id would enter without the script hearing of it.
+    /// Nothing is delivered for them: the script's handler went with the element.
+    func keep(_ ids: Set<String>) {
+        latest = latest.filter { ids.contains($0.key) }
+        delivered = delivered.filter { ids.contains($0.key) }
+    }
+
     /// Forgets everything, as when the script starts over.
     func cancel() {
         pending?.cancel()

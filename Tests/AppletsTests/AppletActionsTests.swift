@@ -133,6 +133,28 @@ struct AppletActionsTests {
         session.stop()
     }
 
+    @Test func aConfirmationOutlastsARenderThatChangesOnlyTheButtonsOtherSettings() async throws {
+        let session = try await load("""
+            ticks, removed = 0, 0
+            function render()
+              return ui.vstack{
+                ui.button{ "Remove", id = "remove", help = "Checked " .. ticks .. "s ago",
+                  confirm = { title = "Remove device?", message = ticks .. " sessions are open." },
+                  on_tap = function() removed = removed + 1 end },
+                ui.button{ "Tick", id = "tick", on_tap = function() ticks = ticks + 1 end },
+                ui.text{ tostring(removed), id = "count" },
+              }
+            end
+            """)
+        session.tap(try #require(session.node("remove")))
+        let asked = try #require(session.confirmation)
+        await session.send(AppletEvent(elementID: "tick", name: "tap"))
+        #expect(session.confirmation != nil)
+        await session.confirm(asked)
+        #expect(session.node("count")?.string("label") == "1")
+        session.stop()
+    }
+
     @Test func reloadingTheScriptEndsAConfirmation() async throws {
         let folder = try TemporaryFolder()
         let script = try folder.write("""

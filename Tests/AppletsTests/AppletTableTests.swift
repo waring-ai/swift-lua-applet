@@ -110,7 +110,89 @@ struct AppletTableTests {
         session.stop()
     }
 
+    @Test func uiSortNamesNoHiddenColumnTheTableCannotSortBy() async throws {
+        let folder = try TemporaryFolder()
+        let script = try folder.write("""
+            local files = { { name = "b", size = 2 }, { name = "a", size = 10 } }
+            function render()
+              local sort = ui.sort("files")
+              return ui.vstack{
+                ui.table{ id = "files", data = files, key = "name", sortable = true, sort = "size",
+                  ui.column{ "Name", field = "name" },
+                  ui.column{ "Size", field = "size", hidden = true },
+                },
+                ui.text{ sort and sort.field or "none", id = "sort" },
+              }
+            end
+            """, to: "Applets/Main.lua")
+        let session = AppletSession(script: script, files: folder.url)
+        await session.reload()
+        #expect(session.problem == nil)
+        session.refresh()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(session.node("sort")?.string("label") == "none")
+        session.stop()
+    }
+
     // MARK: - Multiple selection
+
+    @Test func uiSetPicksRowsOfATableNotDrawnYetAndRefusesAListForOneThatTakesOneRow() async throws {
+        let folder = try TemporaryFolder()
+        let script = try folder.write("""
+            local rows = { { n = "a" }, { n = "b" }, { n = "c" } }
+            show, solo = false, false
+            function on_load() ui.set("first", { "c" }) end
+            function render()
+              local items = {
+                ui.table{ id = "first", data = rows, key = "n", selectable = "multiple", ui.column{ "N", field = "n" } },
+                ui.table{ id = "one", data = rows, key = "n", selectable = true, ui.column{ "N", field = "n" } },
+                ui.button{ "Show", id = "show", on_tap = function() show = true; ui.set("later", { "a", "b" }) end },
+                ui.button{ "Solo", id = "solo", on_tap = function() solo = true; ui.set("picked", { "b", "c" }) end },
+                ui.button{ "Pick", id = "pick", on_tap = function() ui.set("one", { "a" }) end },
+              }
+              if solo then
+                items[#items + 1] = ui.table{ id = "picked", data = rows, key = "n", selectable = true,
+                  ui.column{ "N", field = "n" } }
+              end
+              if show then
+                items[#items + 1] = ui.table{ id = "later", data = rows, key = "n", selectable = "multiple",
+                  ui.column{ "N", field = "n" } }
+              end
+              return ui.vstack{ table.unpack(items) }
+            end
+            """, to: "Applets/Main.lua")
+        let session = AppletSession(script: script, files: folder.url)
+        await session.reload()
+        #expect(session.problem == nil)
+        #expect(session.value(for: try #require(session.node("first"))) == .list([.string("c")]))
+
+        await session.send(AppletEvent(elementID: "show", name: "tap"))
+        #expect(session.problem == nil)
+        #expect(session.value(for: try #require(session.node("later"))) == .list([.string("a"), .string("b")]))
+
+        // A table that takes one row, drawn after its list was set, reads the list as the first key.
+        await session.send(AppletEvent(elementID: "solo", name: "tap"))
+        #expect(session.problem == nil)
+        #expect(session.value(for: try #require(session.node("picked"))) == .string("b"))
+
+        await session.send(AppletEvent(elementID: "pick", name: "tap"))
+        #expect(session.problem?.message.contains("ui.set takes a list of keys only") == true)
+        session.stop()
+    }
+
+    @Test func aTableThatTakesOneRowRefusesAListValue() async throws {
+        let folder = try TemporaryFolder()
+        let script = try folder.write("""
+            function render()
+              return ui.table{ id = "t", data = { { n = "a" } }, key = "n", selectable = true, value = { "a" },
+                ui.column{ "N", field = "n" } }
+            end
+            """, to: "Applets/Main.lua")
+        let session = AppletSession(script: script, files: folder.url)
+        await session.reload()
+        #expect(session.problem?.message.contains("takes a list of keys only with selectable") == true)
+        session.stop()
+    }
 
     @Test func aTableThatTakesSeveralRowsHoldsTheListOfTheirKeys() async throws {
         let folder = try TemporaryFolder()
