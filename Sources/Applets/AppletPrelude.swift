@@ -18,7 +18,7 @@ nonisolated enum AppletPrelude {
         local sortFields = {}
 
         local kinds = {
-          "vstack", "hstack", "zstack", "scroll", "grid", "section", "spacer", "divider", "hsplit", "vsplit",
+          "vstack", "hstack", "zstack", "scroll", "grid", "flow", "section", "spacer", "divider", "hsplit", "vsplit",
           "tabs", "sidebar", "tab", "disclosure", "table", "column",
           "text", "image", "progress", "badge", "canvas",
           "lines",
@@ -36,7 +36,7 @@ nonisolated enum AppletPrelude {
         -- What on_tap makes clickable besides the buttons and button columns that are clickable already; the
         -- kinds AppletNode.Kind.takesTapGesture names.
         local tapTargets = {
-          vstack = true, hstack = true, zstack = true, grid = true, section = true, text = true, image = true,
+          vstack = true, hstack = true, zstack = true, grid = true, flow = true, section = true, text = true, image = true,
           badge = true, progress = true, lines = true, gauge = true, shape = true, groupbox = true,
           button = true, column = true,
         }
@@ -545,7 +545,7 @@ nonisolated enum AppletPrelude {
                 error(key .. " on '" .. id .. "' does not apply: ui." .. kind .. " is drawn by " .. holder, 0)
               elseif key == "on_tap" and (not tapTargets[kind] or (parent == "form" and kind == "section")) then
                 error("on_tap on '" .. id .. "' does not apply to ui." .. kind .. " here; put it on a ui.button, "
-                  .. "or on a stack, grid, section, text, image, badge or similar element around it", 0)
+                  .. "or on a stack, grid, flow, section, text, image, badge or similar element around it", 0)
               elseif key == "shortcut" and state.inMenuOnElement then
                 error("shortcut on '" .. id .. "' does nothing in a context_menu or row_menu, which only reads keys "
                   .. "while it is open; put the shortcut on a ui.button", 0)

@@ -22,7 +22,7 @@ extension AppletNode.Kind {
     /// clicks, and scroll views, splits, tables and charts need the pointer for themselves.
     var takesTapGesture: Bool {
         switch self {
-        case .vstack, .hstack, .zstack, .grid, .section, .text, .image, .badge, .progress, .lines: true
+        case .vstack, .hstack, .zstack, .grid, .flow, .section, .text, .image, .badge, .progress, .lines: true
         case .gauge, .shape, .groupbox: true
         default: false
         }

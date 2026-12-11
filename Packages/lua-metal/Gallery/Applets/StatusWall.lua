@@ -254,16 +254,18 @@ local function header()
 end
 
 local function legend()
-  local items = { spacing = 12 }
+  -- Fills the rest of the toolbar and wraps onto a second line when the window is narrow.
+  local items = { spacing = 12, line_spacing = 4, align = "trailing", max_width = "fill" }
   for _, key in ipairs({ "ok", "degraded", "outage", "checking", "maintenance" }) do
     items[#items + 1] = ui.hstack{ spacing = 4, ui.shape{ "circle", color = COLOR[key], width = 8, height = 8 },
       ui.text{ LABEL[key], font = "caption", color = "ink2" } }
   end
-  return ui.hstack(items)
+  return ui.flow(items)
 end
 
 function render()
-  local cards = { columns = 2, spacing = 12, max_width = "fill" }
+  -- As many columns of cards as the width beside the detail panel holds.
+  local cards = { min_column_width = 240, spacing = 12, max_width = "fill" }
   for i, s in ipairs(services) do cards[i] = card(s) end
   return ui.vstack{ padding = 16, spacing = 14,
     header(),
@@ -272,7 +274,6 @@ function render()
         disabled = paused, on_tap = function() for _, s in ipairs(services) do check(s) end end },
       ui.button{ paused and "Resume" or "Pause", id = "pause", symbol = paused and "play.fill" or "pause.fill",
         on_tap = function() paused = not paused end },
-      ui.spacer{},
       legend(),
     },
     ui.hstack{ spacing = 14, align = "top", ui.grid(cards), detail() },

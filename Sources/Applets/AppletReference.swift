@@ -61,7 +61,8 @@ public nonisolated enum AppletReference {
         | `vstack`, `hstack`, `zstack` | | `spacing`, `align` (`leading`, `center`, `trailing`, `top`, `bottom`); `lazy` (vstack, hstack); `scroll = false` on the root |
         | `scroll` | | `axis` (`vertical`, `horizontal`), `anchor` (`bottom`, `trailing`), `lazy` |
         | `hsplit`, `vsplit` | | panes as children, divided by bars the person drags |
-        | `grid` | | `columns` (a count, or widths such as `"200 1fr 2fr"`), `spacing`; a child takes `span` |
+        | `grid` | | `columns` (a count, or widths such as `"200 1fr 2fr"`), `min_column_width`, `max_column_width`, `justify` (`leading`, `center`, `trailing`), `spacing`; a child takes `span` (a count or `"all"`) |
+        | `flow` | | `spacing`, `line_spacing`, `align` (`leading`, `center`, `trailing`); children wrap onto new lines |
         | `section` | | `title`; `footer` inside a grouped `form` |
         | `tabs`, `sidebar` | | `ui.tab` children; `value`, `on_change`; `style` (`bar`, `segmented`) on tabs, `sidebar_width` on a sidebar |
         | `tab` | title | `symbol`, `badge`, `value`, `group`, `spacing`, `scroll = false` |
@@ -81,7 +82,7 @@ public nonisolated enum AppletReference {
         | `groupbox` | title | `spacing`; children as a vstack |
         | `badge` | the text | `color` |
         | `lines` | | `data` (a list of lines, or text split at its line breaks), `mono`, `size`, `wrap`, `selectable`, `spacing`, `empty` |
-        | `button` | title | `symbol`, `style` (`default`, `prominent`, `plain`, `destructive`), `on_tap`, `confirm`, `shortcut` |
+        | `button` | title | `symbol`, `style` (`default`, `prominent`, `plain`, `destructive`), `on_tap`, `confirm`, `shortcut`; for a tile of an icon and a label, put `on_tap` on a stack instead |
         | `menu` | title | `symbol`, `style` (`default`, `plain`); `ui.button`, `ui.divider` and `ui.menu` children |
         | `popover` | button title | `symbol`, `style`, `value`, `edge` (`top`, `bottom`, `leading`, `trailing`), `popover_width`, `spacing`, `on_change`; content as children |
         | `textfield` | label | `placeholder`, `value`, `secure`, `style` (`rounded`, `plain`, `search`), `format` (`number`), `min`, `max`, `autofocus`, `on_change`, `on_submit` |
@@ -118,8 +119,9 @@ public nonisolated enum AppletReference {
 
         ## Layout
 
-        Stacks nest freely. For more structure there are grids with sized columns, tabs, a sidebar, groups that
-        open and close, and tables.
+        Stacks nest freely. For more structure there are grids with sized or adaptive columns, flows that wrap, tabs,
+        a sidebar, groups that open and close, and tables. Grids and flows follow the width they are given, so a
+        layout fits a narrow drawer and a wide window alike without the script knowing either.
 
         ```lua
         function render()
@@ -150,7 +152,27 @@ public nonisolated enum AppletReference {
         - **Grid.** `columns = 3` is three equal columns. `columns = "200 1fr 2fr"` (or `{ 200, "1fr", "2fr" }`) sizes
           each: a number is points, `fr` a share of the room left. Children fill rows left to right; `span = 2` on
           a child makes it cover two columns. A cell is as wide as its columns and as tall as the tallest cell in its
-          row, so cards in a row line up; `max_width` and `max_height` hold one back.
+          row, so cards in a row line up; `max_width` and `max_height` hold one back. `justify = "center"` or
+          `"trailing"` moves columns that leave room over, such as fixed widths in a wide window.
+        - **Adaptive grid.** `min_column_width = 110` fits as many columns at least that wide as the grid's width
+          holds, and changes the count as the window resizes; `columns = 4` with it is the most there are.
+          `max_column_width = 130` stops columns growing past that, so tiles stay packed instead of spreading
+          apart; with `justify = "center"` the room left goes either side. Columns no child fills keep their room,
+          so tiles are one size from row to row. `span = "all"` covers every column, as a heading above a group
+          of tiles does. Use it for things of one width: icon tiles, cards, a set of sections.
+        - **Flow.** `ui.flow{ spacing = 6, line_spacing = 6, ... }` sets its children side by side at their own
+          size and starts a new line when the next does not fit; `align` places each line. Use it for things of
+          different widths: tags, pills, filter chips, category blocks. Beside other elements in an hstack, give the
+          flow `max_width = "fill"` (with `align = "trailing"` to keep it at the end) rather than a `ui.spacer{}`
+          before it: a spacer shares the room with the flow, which then wraps before it needs to.
+          ```lua
+          ui.grid{ min_column_width = 96, max_column_width = 120, justify = "center",
+            ui.text{ "Recent", font = "headline", span = "all" },
+            ui.vstack{ spacing = 4, padding = 8, on_tap = open_projects,
+              ui.image{ "folder", size = 28 }, ui.text{ "Projects", font = "caption" } },
+          }
+          ui.flow{ spacing = 6, ui.badge{ "swift" }, ui.badge{ "lua", color = "accent" }, ui.badge{ "metal" } }
+          ```
         - **Tabs and sidebar.** `ui.tabs` shows one `ui.tab` at a time under a tab bar; `ui.sidebar` lists the same
           tabs down the left (`sidebar_width`, default 180), and `group = "Name"` on neighbouring tabs puts that
           heading above them. `ui.get(id)` is the showing tab's `value`, or its title when it has none; set `value`
@@ -291,9 +313,9 @@ public nonisolated enum AppletReference {
         end
         ```
 
-        - **Taps.** `on_tap()` on a stack, grid, section, group box, text, image, badge, progress, gauge, shape or
-          lines makes the whole element, padding and gaps included, a click target with a link pointer. Controls
-          handle their own clicks.
+        - **Taps.** `on_tap()` on a stack, grid, flow, section, group box, text, image, badge, progress, gauge, shape
+          or lines makes the whole element, padding and gaps included, a click target with a link pointer, so a
+          stack of an icon and a label is one target. Controls handle their own clicks.
         - **Hover.** `on_hover(inside)` on an element hears true when the pointer settles over it and false when it
           settles outside. Passing straight over an element sends nothing, so a sweep across a list stays cheap.
           An element that leaves the interface hears no false, so a handler that removes one clears its hover state

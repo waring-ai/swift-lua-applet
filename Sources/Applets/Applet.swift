@@ -59,7 +59,7 @@ nonisolated enum AppletValue: Hashable, Sendable {
 /// it with real SwiftUI controls and never interprets Lua itself.
 nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
     enum Kind: String, CaseIterable, Sendable {
-        case vstack, hstack, zstack, scroll, grid, section, spacer, divider, hsplit, vsplit
+        case vstack, hstack, zstack, scroll, grid, flow, section, spacer, divider, hsplit, vsplit
         case tabs, sidebar, tab, disclosure, table, column
         case text, image, progress, badge, canvas
         case lines
@@ -99,7 +99,7 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
 
         var isContainer: Bool {
             switch self {
-            case .vstack, .hstack, .zstack, .scroll, .grid, .section, .chart, .hsplit, .vsplit: true
+            case .vstack, .hstack, .zstack, .scroll, .grid, .flow, .section, .chart, .hsplit, .vsplit: true
             case .tabs, .sidebar, .tab, .disclosure, .popover, .table: true
             case .form, .labeled, .groupbox: true
             default: false

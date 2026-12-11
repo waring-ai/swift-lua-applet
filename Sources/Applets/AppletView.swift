@@ -192,14 +192,23 @@ struct AppletNodeView: View {
         case .vsplit:
             VSplitView { panes }.frame(maxWidth: .infinity, maxHeight: .infinity)
         case .grid:
-            // The runtime has already refused columns the grid cannot use.
-            AppletGridLayout(tracks: (try? AppletGrid.tracks(node.props["columns"], of: node.id)) ?? [.share(1)],
-                             spacing: spacing ?? 8) {
+            // The runtime has already refused settings the grid cannot use.
+            AppletGridLayout(
+                columns: (try? AppletGrid.columns(of: node)) ?? .tracks([.share(1)]),
+                justify: (try? AppletGrid.justify(of: node)) ?? .leading,
+                spacing: spacing ?? 8
+            ) {
                 ForEach(node.children) { child in
                     AppletNodeView(node: child, session: session, stretches: true)
-                        .layoutValue(key: AppletGridSpan.self, value: child.integer("span") ?? 1)
+                        .layoutValue(key: AppletGridSpan.self, value: AppletGrid.span(of: child))
                 }
             }
+        case .flow:
+            AppletFlowLayout(
+                spacing: spacing ?? 8,
+                lineSpacing: node.number("line_spacing").map { CGFloat($0) } ?? spacing ?? 8,
+                justify: AppletJustify(rawValue: node.string("align") ?? "") ?? .leading
+            ) { children }
         case .section:
             VStack(alignment: .leading, spacing: 8) {
                 if let title = node.string("title") ?? node.string("label") {

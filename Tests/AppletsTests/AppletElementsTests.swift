@@ -132,6 +132,59 @@ struct AppletElementsTests {
         session.stop()
     }
 
+    @Test func adaptiveGridsAndFlowsRenderAndTakeTaps() async throws {
+        let folder = try TemporaryFolder()
+        let script = try folder.write("""
+            picked = "none"
+            function render()
+              return ui.vstack{
+                ui.grid{ id = "tiles", min_column_width = 96, max_column_width = 120, columns = 6, justify = "center",
+                  ui.text{ "Recent", id = "heading", span = "all" },
+                  ui.vstack{ id = "projects", on_tap = function() picked = "projects" end, ui.image{ "folder" } },
+                },
+                ui.flow{ id = "tags", spacing = 6, line_spacing = 4, align = "center",
+                  on_tap = function() picked = "tags" end,
+                  ui.badge{ "swift" }, ui.badge{ "lua" } },
+                ui.text{ picked, id = "picked" },
+              }
+            end
+            """, to: "Applets/Main.lua")
+        let session = AppletSession(script: script, files: folder.url)
+        await session.reload()
+        #expect(session.problem == nil)
+
+        let tiles = try #require(session.node("tiles"))
+        #expect(try AppletGrid.columns(of: tiles) == .adaptive(minimum: 96, maximum: 120, limit: 6))
+        #expect(try AppletGrid.justify(of: tiles) == .center)
+        #expect(session.node("heading").map(AppletGrid.span) == .max)
+        #expect(session.node("tags")?.kind == .flow)
+        #expect(session.node("tags")?.children.count == 2)
+
+        await session.send(AppletEvent(elementID: "projects", name: "tap"))
+        #expect(session.node("picked")?.string("label") == "projects")
+        await session.send(AppletEvent(elementID: "tags", name: "tap"))
+        #expect(session.node("picked")?.string("label") == "tags")
+        session.stop()
+    }
+
+    @Test(arguments: [
+        ("ui.grid{ id = 'g', max_column_width = 100 }", "max_column_width on 'g' needs min_column_width"),
+        ("ui.grid{ id = 'g', min_column_width = 4 }", "min_column_width on 'g' must be a width of at least 8 points"),
+        ("ui.grid{ id = 'g', min_column_width = 100, max_column_width = 50 }", "max_column_width on 'g' must be a width no less"),
+        ("ui.grid{ id = 'g', min_column_width = 100, columns = '1fr 2fr' }", "columns on 'g' must be a count when min_column_width"),
+        ("ui.grid{ id = 'g', justify = 'middle' }", "justify on 'g' must be leading, center or trailing"),
+        ("ui.grid{ ui.text{ 'a', id = 't', span = 'half' } }", "span on 't' must be a count of columns or \"all\""),
+    ])
+    func adaptiveGridSettingsAreChecked(element: String, message: String) async throws {
+        let folder = try TemporaryFolder()
+        let script = try folder.write("function render() return \(element) end", to: "Applets/Main.lua")
+        let session = AppletSession(script: script, files: folder.url)
+        await session.reload()
+
+        #expect(session.problem?.message.contains(message) == true, "\(session.problem?.message ?? "no problem")")
+        session.stop()
+    }
+
     // MARK: - Private helpers
 
     private func settled(_ condition: () -> Bool) async throws {

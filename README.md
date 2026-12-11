@@ -38,6 +38,9 @@ The runner receives the function descriptor, its string argument and a timeout. 
 The session serializes runs and supplies `runs.get(id)`, `runs.last()`, `runs.list()`, `runs.busy()` and `runs.cancel(id)`.
 
 `AppletReference.text` documents the controls, charts, Metal canvas, persistent state, file functions and execution limits.
+Layouts follow the width they are given without the script measuring anything: `ui.grid{ min_column_width = 120 }`
+fits as many columns as the width holds, `max_column_width` keeps them from spreading apart, and `ui.flow` wraps
+children of different widths onto new lines. Resizing a window re-lays out the applet in SwiftUI without running Lua.
 File access is confined to the supplied directory. Call `session.refresh()` after data changes and `await session.reload()` after script changes.
 
 ## Building from a checkout
@@ -60,11 +63,11 @@ From a checkout, run `swift run AppletGallery` to open the macOS gallery. Select
 
 [Chart Techniques](Packages/lua-metal/Gallery/Applets/ChartTechniques.lua) demonstrates interval marks, a variable-width histogram, heatmap cells, bubble selection, concentric donuts, function plots, a scrollable date axis, annotated dual-axis data, a brushable parametric orbit and a rotatable height-colored 3D surface. You can hover over a donut segment, pinch the date window to zoom, or brush the 3D station chart to select points. The 3D examples require macOS 26. Click the surface to read its interpolated height. The Functions tab demonstrates a two-bound function band, a signed logarithmic scale, and a series-specific stroke pattern.
 
-Five more applets show the controls and behaviour described in the reference's Inputs, Text and display, Pointer, motion and scrolling, and Context menus, confirmations and keyboard chapters:
+Five more applets show the controls and behaviour described in the reference's Layout, Inputs, Text and display, Pointer, motion and scrolling, and Context menus, confirmations and keyboard chapters:
 
 - [Release Train](Packages/lua-metal/Gallery/Applets/ReleaseTrain.lua) nests builds under their release trains in one table. You can sort and hide its columns, pick several rows for the toolbar to act on, right-click rows for the same actions, and double-click a build to open it.
 - [Travel Request](Packages/lua-metal/Gallery/Applets/TravelRequest.lua) is a form with date, colour, secure text, search and number inputs.
-- [Status Wall](Packages/lua-metal/Gallery/Applets/StatusWall.lua) combines Markdown text, symbol rendering modes and effects, gauges and materials.
+- [Status Wall](Packages/lua-metal/Gallery/Applets/StatusWall.lua) combines Markdown text, symbol rendering modes and effects, gauges and materials. Its cards sit in an adaptive grid whose column count follows the window width, and its legend is a `ui.flow` that wraps when the toolbar is narrow.
 - [Build Tail](Packages/lua-metal/Gallery/Applets/BuildTail.lua) follows a build log with `ui.lines`. It also shows hover, taps, `scroll_to` and transitions.
 - [Triage Inbox](Packages/lua-metal/Gallery/Applets/TriageInbox.lua) is a support inbox with context menus, a confirmation before a ticket closes, alerts, keyboard shortcuts and focus.
 

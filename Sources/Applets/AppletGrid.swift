@@ -21,7 +21,100 @@ nonisolated enum AppletGrid {
         var errorDescription: String? { message }
     }
 
+    /// How a grid decides its columns: the tracks its script listed, or as many as fit the width it is given.
+    enum Columns: Hashable, Sendable {
+        case tracks([Track])
+        /// Columns at least `minimum` wide, as many as fit, each at most `maximum` and no more than `limit` of them.
+        case adaptive(minimum: Double, maximum: Double?, limit: Int?)
+    }
+
     static let maxColumns = 12
+    /// The narrowest column an adaptive grid takes, so the count it works out stays small.
+    static let minAdaptiveWidth = 8.0
+    /// The most columns an adaptive grid makes, however wide it is.
+    static let maxAdaptiveColumns = 1000
+
+    /// The columns a grid's settings ask for: `min_column_width` makes them adaptive, with `max_column_width` as
+    /// the widest each grows and `columns` as the most there are; otherwise the tracks `columns` lists.
+    static func columns(of node: AppletNode) throws -> Columns {
+        let id = node.id
+        guard let minimum = setting("min_column_width", of: node) else {
+            if setting("max_column_width", of: node) != nil {
+                throw Failure(message: "max_column_width on '\(id)' needs min_column_width as well")
+            }
+            return .tracks(try tracks(node.props["columns"], of: id))
+        }
+        guard let low = minimum.number, low.isFinite, low >= minAdaptiveWidth else {
+            throw Failure(message: "min_column_width on '\(id)' must be a width of at least \(Int(minAdaptiveWidth)) points")
+        }
+        var high: Double?
+        if let maximum = setting("max_column_width", of: node) {
+            guard let number = maximum.number, number.isFinite, number >= low else {
+                throw Failure(message: "max_column_width on '\(id)' must be a width no less than min_column_width")
+            }
+            high = number
+        }
+        var limit: Int?
+        if let columns = setting("columns", of: node) {
+            guard let count = columns.number, count.isFinite, count >= 1 else {
+                throw Failure(message: "columns on '\(id)' must be a count when min_column_width is set: the most columns to show")
+            }
+            limit = Int(min(count, Double(maxAdaptiveColumns)))
+        }
+        return .adaptive(minimum: low, maximum: high, limit: limit)
+    }
+
+    /// Where a grid puts columns that leave room over: `justify`, at the leading edge when it is left out.
+    static func justify(of node: AppletNode) throws -> AppletJustify {
+        guard let value = setting("justify", of: node) else { return .leading }
+        guard let name = value.string, let justify = AppletJustify(rawValue: name) else {
+            throw Failure(message: "justify on '\(node.id)' must be leading, center or trailing")
+        }
+        return justify
+    }
+
+    /// How many columns a child covers: its `span`, or every column for `"all"`.
+    static func span(of node: AppletNode) -> Int {
+        node.string("span") == "all" ? .max : node.integer("span") ?? 1
+    }
+
+    /// The tracks a grid lays out at `width`, or at its ideal width when it has none. An adaptive grid fits as
+    /// many columns as `width` holds; columns no child fills still take their room, so cells keep one size from
+    /// row to row. At its ideal width it puts all `count` cells on one row.
+    static func tracks(for columns: Columns, width: Double?, spacing: Double, count: Int) -> [Track] {
+        switch columns {
+        case .tracks(let tracks):
+            return tracks
+        case .adaptive(let minimum, let maximum, let limit):
+            return adaptiveTracks(
+                minimum: minimum,
+                maximum: maximum,
+                limit: limit,
+                width: width,
+                spacing: spacing,
+                count: count
+            )
+        }
+    }
+
+    private static func adaptiveTracks(
+        minimum: Double,
+        maximum: Double?,
+        limit: Int?,
+        width: Double?,
+        spacing: Double,
+        count: Int
+    ) -> [Track] {
+        let most = limit ?? maxAdaptiveColumns
+        guard let width, width.isFinite else {
+            return Array(repeating: .points(maximum ?? minimum), count: max(1, min(most, count)))
+        }
+        let fit = ((width + spacing) / (minimum + spacing)).rounded(.down)
+        let total = max(1, min(most, Int(max(0, min(Double(maxAdaptiveColumns), fit)))))
+        // A single column narrower than the minimum shrinks to the width rather than overflow it.
+        let column = max(0, (width - spacing * Double(total - 1)) / Double(total))
+        return Array(repeating: .points(min(column, maximum ?? column)), count: total)
+    }
 
     /// The columns a grid's `columns` setting asks for: a count of equal columns, or a width
     /// for each such as `"200 1fr 2fr"`. Two equal columns when it is left out.
@@ -42,6 +135,12 @@ nonisolated enum AppletGrid {
         default:
             throw Failure(message: "columns on '\(id)' must be a count or a list of widths")
         }
+    }
+
+    /// A setting the script gave, or nil when it left it out.
+    private static func setting(_ key: String, of node: AppletNode) -> AppletValue? {
+        guard let value = node.props[key], value != .null else { return nil }
+        return value
     }
 
     private static func track(_ token: String) -> Track? {
@@ -95,10 +194,11 @@ nonisolated struct AppletGridSpan: LayoutValueKey {
     static let defaultValue = 1
 }
 
-/// Lays an applet grid's children out in the columns its script asked for. Every cell is as
-/// wide as the columns it covers and as tall as the tallest cell in its row.
+/// Lays an applet grid's children out in the columns its script asked for. Every cell is as wide as the columns it
+/// covers and as tall as the tallest cell in its row.
 struct AppletGridLayout: Layout {
-    var tracks: [AppletGrid.Track]
+    var columns: AppletGrid.Columns
+    var justify: AppletJustify
     var spacing: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -125,15 +225,21 @@ struct AppletGridLayout: Layout {
     }
 
     private func plan(width: CGFloat?, subviews: Subviews) -> Plan {
+        let offered = width.flatMap { $0.isFinite ? Double($0) : nil }
+        let tracks = AppletGrid.tracks(for: columns, width: offered, spacing: Double(spacing), count: subviews.count)
         let cells = AppletGrid.cells(spans: subviews.map { $0[AppletGridSpan.self] }, columns: tracks.count)
         let widths: [CGFloat]
-        if let width, width.isFinite {
-            widths = AppletGrid.widths(tracks, spacing: spacing, in: width).map { CGFloat($0) }
+        if let offered {
+            widths = AppletGrid.widths(tracks, spacing: Double(spacing), in: offered).map { CGFloat($0) }
         } else {
-            widths = AppletGrid.widths(tracks, unit: naturalUnit(cells, subviews: subviews)).map { CGFloat($0) }
+            let unit = naturalUnit(cells, tracks: tracks, subviews: subviews)
+            widths = AppletGrid.widths(tracks, unit: unit).map { CGFloat($0) }
         }
+        let content = widths.reduce(0, +) + spacing * CGFloat(widths.count - 1)
+        // Justified, the grid takes the whole width so the room it leaves can go before its columns.
+        let span = offered != nil && justify != .leading ? CGFloat(offered ?? 0) : content
         var starts: [CGFloat] = []
-        var x: CGFloat = 0
+        var x = CGFloat(justify.indent(content: Double(content), in: Double(span)))
         for column in widths {
             starts.append(x)
             x += column + spacing
@@ -155,11 +261,11 @@ struct AppletGridLayout: Layout {
         let frames = zip(cells, sizes).map { cell, size in
             CGRect(x: starts[cell.column], y: tops[cell.row], width: size.width, height: heights[cell.row])
         }
-        return Plan(width: max(0, x - spacing), height: max(0, y - spacing), frames: frames)
+        return Plan(width: max(0, span), height: max(0, y - spacing), frames: frames)
     }
 
     /// With no width offered, a share is as wide as the widest single-column cell needs.
-    private func naturalUnit(_ cells: [AppletGrid.Cell], subviews: Subviews) -> Double {
+    private func naturalUnit(_ cells: [AppletGrid.Cell], tracks: [AppletGrid.Track], subviews: Subviews) -> Double {
         var unit = 0.0
         for (cell, subview) in zip(cells, subviews) where cell.span == 1 {
             guard case .share(let share) = tracks[cell.column] else { continue }
