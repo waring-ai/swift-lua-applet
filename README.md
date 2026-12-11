@@ -60,6 +60,14 @@ From a checkout, run `swift run AppletGallery` to open the macOS gallery. Select
 
 [Chart Techniques](Packages/lua-metal/Gallery/Applets/ChartTechniques.lua) demonstrates interval marks, a variable-width histogram, heatmap cells, bubble selection, concentric donuts, function plots, a scrollable date axis, annotated dual-axis data, a brushable parametric orbit and a rotatable height-colored 3D surface. You can hover over a donut segment, pinch the date window to zoom, or brush the 3D station chart to select points. The 3D examples require macOS 26. Click the surface to read its interpolated height. The Functions tab demonstrates a two-bound function band, a signed logarithmic scale, and a series-specific stroke pattern.
 
+Five more applets show the controls and behaviour described in the reference's Inputs, Text and display, Pointer, motion and scrolling, and Context menus, confirmations and keyboard chapters:
+
+- [Release Train](Packages/lua-metal/Gallery/Applets/ReleaseTrain.lua) nests builds under their release trains in one table. You can sort and hide its columns, pick several rows for the toolbar to act on, right-click rows for the same actions, and double-click a build to open it.
+- [Travel Request](Packages/lua-metal/Gallery/Applets/TravelRequest.lua) is a form with date, colour, secure text, search and number inputs.
+- [Status Wall](Packages/lua-metal/Gallery/Applets/StatusWall.lua) combines Markdown text, symbol rendering modes and effects, gauges and materials.
+- [Build Tail](Packages/lua-metal/Gallery/Applets/BuildTail.lua) follows a build log with `ui.lines`. It also shows hover, taps, `scroll_to` and transitions.
+- [Triage Inbox](Packages/lua-metal/Gallery/Applets/TriageInbox.lua) is a support inbox with context menus, a confirmation before a ticket closes, alerts, keyboard shortcuts and focus.
+
 Select **Metal → Meridian Observatory** to explore a ray-traced clockwork armillary. Drag to orbit, scroll to examine the engraved dial and gears, and press Space to stop the clock for a progressively refined view. Escape releases the canvas. The demo requires a Metal device with ray tracing support. [Gallery source](Packages/lua-metal/Examples/MeridianObservatory.lua)
 
 ![Meridian Observatory rendered in Metal, with a brass armillary, enamel globe, and exposed gear train.](Documentation/Images/meridian-observatory.jpg)
