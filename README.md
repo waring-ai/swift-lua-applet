@@ -13,7 +13,7 @@ Link `.product(name: "Applets", package: "swift-lua-applet")` for the renderer a
 ```swift
 import Applets
 
-let session = AppletSession(script: scriptURL, files: dataDirectory) { lua in
+let session = AppletSession(script: scriptURL, files: dataDirectory) { lua, context in
     lua.register("title", in: "catalog") { _ in [.string("Observations")] }
 }
 
@@ -23,7 +23,9 @@ AppletView(session: session)
 The configuration closure runs for each fresh interpreter. Pass the same configuration to
 `AppletInspection.report` to validate scripts with their host bindings. Registered functions execute
 synchronously and are available during load, render, and handlers. Keep them short and grant only
-the access intended for the script.
+the access intended for the script. The `AppletHostContext` passed with the state tells them which step they run
+in: `context.isRendering`, `context.isHandling`, `context.log(_:)` for the applet's log, and
+`context.refuseWhileRendering("db.exec")`, which fails a call from `render()` the way the built-in writers do.
 
 ```lua
 function render()
@@ -42,6 +44,42 @@ Layouts follow the width they are given without the script measuring anything: `
 fits as many columns as the width holds, `max_column_width` keeps them from spreading apart, and `ui.flow` wraps
 children of different widths onto new lines. Resizing a window re-lays out the applet in SwiftUI without running Lua.
 File access is confined to the supplied directory. Call `session.refresh()` after data changes and `await session.reload()` after script changes.
+
+### Scripts that are not files
+
+A host that keeps scripts elsewhere, such as in a database, gives the text instead of a URL and hands over each new
+version with `reload(source:)`:
+
+```swift
+let session = AppletSession(source: script, name: "Orders") { lua, context in
+    lua.register("exec", in: "db") { arguments in
+        try context.refuseWhileRendering("db.exec")
+        return try database.execute(arguments)
+    }
+}
+await session.reload(source: editedScript)
+```
+
+Such a script reaches files only when the host passes `files:`; without it the script has no `fs` and no `require`.
+It never has `State`, which is kept per script file. `AppletInspection.report(source:name:…)` checks one the same way.
+
+### Acting for the person
+
+An agent can use an applet as the person would. `session.outline` describes the interface with each element's id and
+value, and `try await session.perform(.tap, on: "save")`, `.set(.string("Ada"))` or `.submit(nil)` act on an
+element and wait until the applet has drawn again. A value is checked and shaped as the control would write it, and
+anything the person could not do (a hidden or disabled element, an option a picker does not offer) throws an
+`AppletActionError` that says why. An element with `confirm` returns `.awaitingConfirmation` and puts the question to
+the person; only they can answer it.
+
+### Theme and manual
+
+Applets draw in the system's colours. Pass a palette of your own with `AppletView(session:).appletTheme(theme)`.
+
+`AppletReference.text` is the whole authoring manual. A host that gives scripts other things than files builds its
+own from `AppletReference.chapters`: `AppletReference.text(replacing: [AppletReference.ChapterTitle.files: nil, …],
+appending: [databaseChapter])` leaves out or rewrites the chapters about files, modules, runs and the sandbox and
+keeps everything about controls, layout and charts.
 
 ## Building from a checkout
 

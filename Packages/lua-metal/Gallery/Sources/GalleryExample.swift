@@ -26,7 +26,7 @@ struct GalleryExample: Identifiable {
     func makeSession(dataRoot: URL) throws -> AppletSession {
         let directory = dataRoot.appending(path: group).appending(path: url.deletingPathExtension().lastPathComponent)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return AppletSession(script: url, files: directory) { lua in
+        return AppletSession(script: url, files: directory) { lua, _ in
             lua.register("title", in: "catalog") { _ in [.string("Observations")] }
         }
     }

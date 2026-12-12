@@ -254,7 +254,7 @@ nonisolated enum AppletPrelude {
         local function plot(node, data, parentDimension)
           local id, props, sector = node.id, node.props, node.kind == "sector"
           if type(data) ~= "table" then
-            error("ui." .. node.kind .. " '" .. id .. "' needs data = a list of rows, such as the rows fs.read_csv returns", 0)
+            error("ui." .. node.kind .. " '" .. id .. "' needs data = a list of rows, each a table keyed by column name", 0)
           end
           local columns = {
             x = sector and (props.series or "series") or (props.x or "x"),
@@ -326,7 +326,7 @@ nonisolated enum AppletPrelude {
         local function tabulate(node, data, state)
           local id, key, nested = node.id, node.props.key, node.props.children
           if type(data) ~= "table" then
-            error("ui.table '" .. id .. "' needs data = a list of rows, such as the rows fs.read_csv returns", 0)
+            error("ui.table '" .. id .. "' needs data = a list of rows, each a table keyed by column name", 0)
           end
           if #node.children == 0 then error("ui.table '" .. id .. "' needs a ui.column{ ... } for each column it shows", 0) end
           if key ~= nil and type(key) ~= "string" then error("key on '" .. id .. "' must name a field of its rows", 0) end

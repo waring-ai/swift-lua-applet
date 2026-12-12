@@ -4,6 +4,7 @@ import SwiftUI
 public struct AppletView: View {
     private let session: AppletSession
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.hostAppletTheme) private var hostTheme
     @State private var isShowingLog = false
 
     public init(session: AppletSession) {
@@ -31,7 +32,7 @@ public struct AppletView: View {
     }
 
     private var theme: AppletTheme {
-        AppletTheme(isDark: colorScheme == .dark)
+        hostTheme ?? AppletTheme(isDark: colorScheme == .dark)
     }
 
     @ViewBuilder private var content: some View {

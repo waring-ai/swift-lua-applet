@@ -10,7 +10,7 @@ struct AppletSessionTests {
             local title = catalog.title()
             function render() return ui.text{ title } end
             """, to: "sample.lua")
-        let report = await AppletInspection.report(script: script, files: folder.url) { lua in
+        let report = await AppletInspection.report(script: script, files: folder.url) { lua, _ in
             lua.register("title", in: "catalog") { _ in [.string("Custom title")] }
         }
         #expect(report.contains("The script loaded and rendered."))

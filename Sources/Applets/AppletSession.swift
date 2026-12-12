@@ -2,20 +2,27 @@ import Foundation
 import Observation
 import LuaSandbox
 
-/// Installs host bindings on the interpreter thread after built-ins and before each script load.
-/// Use the state only during this call. Functions registered here run synchronously on that thread.
-public typealias AppletConfiguration = @Sendable (LuaState) throws -> Void
-
 /// A running applet: the interface its script last described and the values its controls hold.
 ///
-/// The script is a file, read again whenever the session is reloaded. Steps into the script run one at a time, in
-/// the order they were asked for.
+/// The script is a file, read again whenever the session is reloaded, or text the host holds, such as a script kept
+/// in a database, which it hands over again with `reload(source:)`. Steps into the script run one at a time, in the
+/// order they were asked for.
 @MainActor @Observable
 public final class AppletSession {
     public static let maxScriptBytes = 256 << 10
 
-    /// The Lua file the applet is.
-    public let scriptURL: URL
+    /// Where the script comes from.
+    private enum Script {
+        case file(URL)
+        case text(String, name: String)
+    }
+
+    /// The Lua file the applet is; nil for a script the host gave as text.
+    public var scriptURL: URL? {
+        guard case .file(let url) = script else { return nil }
+        return url
+    }
+
     /// What the script may run.
     public let capabilities: AppletCapabilities
     public private(set) var problem: AppletProblem?
@@ -41,9 +48,12 @@ public final class AppletSession {
     /// The columns the person hid and moved in each customizable table, kept while the session lives.
     let tableColumns = AppletTableColumns()
 
-    @ObservationIgnored private let stateStore: AppletStateStore
+    @ObservationIgnored private var script: Script
+    /// Where `State` is kept; nil for a script given as text, which has no `State`.
+    @ObservationIgnored private let stateStore: AppletStateStore?
     @ObservationIgnored private let configure: AppletConfiguration
-    @ObservationIgnored private let files: AppletFiles
+    /// The folder `fs` and `require` reach; nil when the host gave none.
+    @ObservationIgnored private let files: AppletFiles?
     /// The script's folder as a path from the files' root, where `require` looks first; nil outside the files.
     @ObservationIgnored private let scriptFolder: String?
     /// The files `require` looked at since the script was loaded, by path, with when each last changed.
@@ -81,13 +91,14 @@ public final class AppletSession {
 
     /// `files` is the one folder the script's `fs` functions reach. `capabilities` says what the script may run, and
     /// `runner` runs it, one run at a time. A script given capabilities without a runner finds the tables they bring
-    /// but every run it starts fails, which suits a check that runs no handler.
+    /// but every run it starts fails, which suits a check that runs no handler. `configure` installs the host's own
+    /// functions.
     public convenience init(
         script: URL,
         files: URL,
         capabilities: AppletCapabilities = [],
         runner: (any AppletRunner)? = nil,
-        configure: @escaping AppletConfiguration = { _ in }
+        configure: @escaping AppletConfiguration = { _, _ in }
     ) {
         self.init(
             script: script,
@@ -99,22 +110,65 @@ public final class AppletSession {
         )
     }
 
-    init(
+    /// A script the host holds as text rather than as a file, such as one kept in a database. `name` names it in
+    /// messages. The script reaches `files` through `fs` and `require` when the host gives a folder, and has neither
+    /// when it does not. It has no `State`, which is kept per script file: a host that keeps scripts elsewhere keeps
+    /// their data there too, through functions of its own that `configure` installs.
+    public convenience init(
+        source: String,
+        name: String,
+        files: URL? = nil,
+        capabilities: AppletCapabilities = [],
+        runner: (any AppletRunner)? = nil,
+        configure: @escaping AppletConfiguration = { _, _ in }
+    ) {
+        self.init(
+            script: .text(source, name: name),
+            files: files.map(AppletFiles.init(root:)),
+            scriptFolder: nil,
+            capabilities: capabilities,
+            runner: runner,
+            configure: configure,
+            stateStore: nil
+        )
+    }
+
+    convenience init(
         script: URL,
         files: URL,
         capabilities: AppletCapabilities = [],
         runner: (any AppletRunner)? = nil,
-        configure: @escaping AppletConfiguration = { _ in },
+        configure: @escaping AppletConfiguration = { _, _ in },
         stateStore: AppletStateStore
     ) {
-        self.configure = configure
-        self.stateStore = stateStore
-        scriptURL = script
         let files = AppletFiles(root: files)
+        self.init(
+            script: .file(script),
+            files: files,
+            scriptFolder: files.relativeFolder(of: script),
+            capabilities: capabilities,
+            runner: runner,
+            configure: configure,
+            stateStore: stateStore
+        )
+    }
+
+    private init(
+        script: Script,
+        files: AppletFiles?,
+        scriptFolder: String?,
+        capabilities: AppletCapabilities,
+        runner: (any AppletRunner)?,
+        configure: @escaping AppletConfiguration,
+        stateStore: AppletStateStore?
+    ) {
+        self.script = script
         self.files = files
-        scriptFolder = files.relativeFolder(of: script)
+        self.scriptFolder = scriptFolder
         self.capabilities = capabilities
         self.runner = runner
+        self.configure = configure
+        self.stateStore = stateStore
     }
 
     // MARK: - Public API
@@ -144,7 +198,20 @@ public final class AppletSession {
         }
     }
 
-    /// Reads the script file again and starts over with a fresh interpreter, keeping what the controls hold.
+    /// Starts over with `source` as the script and a fresh interpreter, keeping what the controls hold. Only for a
+    /// session made from text: a script file is read again by `reload()`.
+    public func reload(source: String) async {
+        guard case .text(_, let name) = script else {
+            assertionFailure("reload(source:) is for a session made from text; its script is a file")
+            await reload()
+            return
+        }
+        script = .text(source, name: name)
+        await reload()
+    }
+
+    /// Reads the script file again, or takes the text the session holds, and starts over with a fresh interpreter,
+    /// keeping what the controls hold.
     public func reload() async {
         for key in Array(pendingPlotUpdates.keys) { cancelPlotUpdates(key) }
         hovers.cancel()
@@ -255,6 +322,21 @@ public final class AppletSession {
     }
 
     private func readScript() -> Result<String, AppletProblem> {
+        switch script {
+        case .file(let url):
+            return readScript(at: url)
+        case .text(let source, let name):
+            guard source.utf8.count <= Self.maxScriptBytes else {
+                return .failure(AppletProblem(
+                    kind: .load,
+                    message: "\(name) is larger than \(Self.maxScriptBytes >> 10) KB, the most a script may be."
+                ))
+            }
+            return .success(source)
+        }
+    }
+
+    private func readScript(at scriptURL: URL) -> Result<String, AppletProblem> {
         let name = scriptURL.lastPathComponent
         do {
             let size = try scriptURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
@@ -274,7 +356,8 @@ public final class AppletSession {
     }
 
     private var modulesChanged: Bool {
-        moduleLookups.values.contains { files.modificationDate($0.path) != $0.modified }
+        guard let files else { return false }
+        return moduleLookups.values.contains { files.modificationDate($0.path) != $0.modified }
     }
 
     /// Keeps the first look at each file: a change since then is what a refresh looks for.
@@ -593,6 +676,39 @@ public final class AppletSession {
     func submit(_ node: AppletNode) {
         guard node.handlers.contains("submit") else { return }
         Task { await send(AppletEvent(elementID: node.id, name: "submit", value: values[node.id] ?? .null)) }
+    }
+
+    // MARK: - Acting for the person
+
+    /// Runs `node`'s `on_tap` for a host acting on the person's behalf and waits until the applet has drawn again.
+    /// False when the element asks for confirmation first: the question goes up for the person to answer, and the
+    /// handler runs only if they go ahead.
+    func tapAndWait(_ node: AppletNode) async -> Bool {
+        let event = AppletEvent(elementID: node.id, name: "tap")
+        if var confirmation = AppletConfirmation(node, event: event) {
+            confirmation.load = loadCount
+            self.confirmation = confirmation
+            return false
+        }
+        await send(event)
+        return true
+    }
+
+    /// Sets `node` for a host acting on the person's behalf and waits until the script has heard about it, with no
+    /// pause for typing to settle. A control that renders on change draws again even without an `on_change`.
+    func setAndWait(_ value: AppletValue, for node: AppletNode) async {
+        pendingChanges.removeValue(forKey: node.id)?.cancel()
+        values[node.id] = value
+        if node.handlers.contains("change") {
+            await send(AppletEvent(elementID: node.id, name: "change", value: value))
+        } else if node.kind.rendersOnChange {
+            await send(nil)
+        }
+    }
+
+    /// Runs `node`'s `on_submit` with what it holds, and waits until the applet has drawn again.
+    func submitAndWait(_ node: AppletNode) async {
+        await send(AppletEvent(elementID: node.id, name: "submit", value: values[node.id] ?? .null))
     }
 
     // MARK: - Confirmations, alerts and focus

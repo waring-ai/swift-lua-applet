@@ -12,7 +12,7 @@ public enum AppletInspection {
         script: URL,
         files: URL,
         capabilities: AppletCapabilities = [],
-        configure: @escaping AppletConfiguration = { _ in }
+        configure: @escaping AppletConfiguration = { _, _ in }
     ) async -> String {
         let session = AppletSession(
             script: script,
@@ -21,6 +21,30 @@ public enum AppletInspection {
             configure: configure,
             stateStore: AppletStateStore(script: script, preview: true)
         )
+        return await report(session)
+    }
+
+    /// The same report for a script the host holds as text, set up as `AppletSession(source:name:files:…)` would.
+    public static func report(
+        source: String,
+        name: String,
+        files: URL? = nil,
+        capabilities: AppletCapabilities = [],
+        configure: @escaping AppletConfiguration = { _, _ in }
+    ) async -> String {
+        let session = AppletSession(
+            source: source,
+            name: name,
+            files: files,
+            capabilities: capabilities,
+            configure: configure
+        )
+        return await report(session)
+    }
+
+    // MARK: - Private helpers
+
+    private static func report(_ session: AppletSession) async -> String {
         await session.reload()
         defer { session.stop() }
 

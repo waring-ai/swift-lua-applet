@@ -54,7 +54,8 @@ public nonisolated enum AppletReference {
 
         Build elements with `ui.<kind>{ ... }`. Children and the main text go in the list part; settings are named.
         `false` and `nil` children draw nothing but keep their place, so `cond and ui.text{...}` works and the
-        positional ids of the children after it stay the same.
+        positional ids of the children after it stay the same. Examples call helpers such as `load_orders()` where a
+        script would fetch its data, however its host offers data.
 
         | Kind | Main text | Settings |
         |---|---|---|
@@ -126,7 +127,7 @@ public nonisolated enum AppletReference {
         ```lua
         function render()
           local view = ui.get("view")                -- the tab showing; nil on the first render, when it is the first
-          local orders = fs.read_csv("results/orders.csv") or {}
+          local orders = load_orders()               -- rows with the columns id, customer, total and status
           local picked = ui.get("orders")            -- the id of the row the person clicked, or nil
           return ui.tabs{ id = "view",
             ui.tab{ "Orders", symbol = "shippingbox", badge = #orders, padding = 16,
@@ -193,7 +194,7 @@ public nonisolated enum AppletReference {
         - **Popover.** `ui.popover{ "Add fault", id = "fault", ... }` is a button that opens its children in a panel
           beside it. `ui.get(id)` is true while it is open; `ui.set(id, false)` in a handler closes it, as after
           a form is submitted.
-        - **Table.** `data` is a list of rows, as `fs.read_csv` returns. Each `ui.column{ "Header", field = "name" }` shows
+        - **Table.** `data` is a list of rows, each a table keyed by column name. Each `ui.column{ "Header", field = "name" }` shows
           one field (the header is the field when `field` is left out). Columns of numbers align right; `align`,
           a fixed `width`, `mono` and `color` change a column. With `selectable = true`, `ui.get(id)` is the picked
           row's value in the table's `key` field (its position from 1 when there is no `key`), or `nil`. A table shows
@@ -294,8 +295,8 @@ public nonisolated enum AppletReference {
         ```lua
         local open, hovered = nil, nil
         function render()
-          local jobs = fs.read_json("jobs.json") or {}
-          local log_text = fs.read("deploy.log") or ""
+          local jobs = load_jobs()                   -- rows with the columns id and name
+          local log_text = deploy_log()              -- text, one entry a line
           local cards = {}
           for i, job in ipairs(jobs) do
             cards[i] = ui.hstack{ id = "job" .. job.id, padding = 10, corner_radius = 8, transition = "slide",
@@ -586,7 +587,7 @@ public nonisolated enum AppletReference {
         ## Metal canvas
 
         `ui.canvas` draws a depth-tested triangle list on the Mac's GPU. Supply Metal Shading Language
-        source inline or with `fs.read("Shaders/scene.metal")`. Define `canvas_vertex` and `canvas_fragment`.
+        source as a string. Define `canvas_vertex` and `canvas_fragment`.
         Use `vertex_id` for geometry. Both stages receive a `constant float4&` at buffer 0 containing
         drawable width and height in pixels, elapsed seconds, and the number passed as `value`.
         These are the only bound resources. Metal clip-space depth runs from 0 to 1.
@@ -623,12 +624,12 @@ public nonisolated enum AppletReference {
         ## Charts
 
         `ui.chart{ ... }` draws data with Swift Charts. Its children are marks, and row-based marks take their rows as
-        `data`: the list `fs.read_csv` returns, or any list of tables. `x`, `y` and `series` name columns of those rows
+        `data`: a list of rows, each a table keyed by column name. `x`, `y` and `series` name columns of those rows
         (default `"x"` and `"y"`); rows with no value in either are skipped.
 
         ```lua
         function render()
-          local sales = fs.read_csv("results/sales.csv") or {}   -- columns: month, region, total
+          local sales = load_sales()             -- rows with the columns month, region and total
           local picked = ui.get("sales")          -- the month the person clicked, or nil
           return ui.vstack{ padding = 16, spacing = 12,
             ui.chart{ id = "sales", height = 240, y_label = "Revenue", selectable = true,
@@ -864,14 +865,13 @@ public nonisolated enum AppletReference {
           by name and an array a list. `null` is left out of an object, and is `false` in a list.
         - `fs.read_csv(path)` returns a CSV file as a list of rows keyed by the header's names, or `nil` when it is
           missing. Cells that read as numbers are numbers; empty cells are absent from their row. Pass a separator as a
-          second argument for other formats: `fs.read_csv("runs.tsv", "\t")`. One read takes 50,000 cells.
+          second argument for other formats: `fs.read_csv("runs.tsv", "\t")`. One read takes 50,000 cells. The rows go
+          straight into a table's or a chart mark's `data`.
         - `fs.exists(path)` is true when something is there.
         - `fs.list(path)` returns a folder's entries in name order, each `{ name, path, is_dir, size, modified }`, with
           `modified` in seconds since 1970. `fs.list("")` lists the project's files. Hidden entries are left out.
         - `fs.write(path, text)` and `fs.write_json(path, value)` replace a file (at most 1 MB), making the folders on
           the way. They work only in handlers.
-        - `json.decode(text)` and `json.encode(value)` convert without a file. A table with named fields encodes as an
-          object, a list as an array, and an empty table as `{}`.
 
         A missing file is `nil`, not an error, so write `fs.read_csv(path) or {}` and say in the interface what to run
         to produce it.
@@ -905,6 +905,12 @@ public nonisolated enum AppletReference {
         - Changing a module, or adding a file a `require` looked for, loads the script again from the start.
         - Keep modules in a folder of their own, such as `lib/`, so the host does not take them for applets.
 
+        ## JSON
+
+        - `json.decode(text)` returns JSON text as Lua values: an object as a table keyed by name, an array as a list.
+          `json.encode(value)` writes Lua values as JSON text. A table with named fields encodes as an object, a list as
+          an array, and an empty table as `{}`.
+
         ## Sandbox and limits
 
         Available: base, table, string, math, utf8 and print.
@@ -919,4 +925,43 @@ public nonisolated enum AppletReference {
         A script that fails to load shows its error instead of the applet. A failing `render()` keeps the last good
         interface on screen with the error above it. A failing handler shows the error and renders again.
         """#
+
+    /// The headings of the chapters a host is likeliest to rewrite for what it gives scripts.
+    public enum ChapterTitle {
+        /// How a script is laid out, with an example that reads and saves files and keeps `State`.
+        public static let shape = "Shape of a script"
+        /// What the script can run through the host's runner.
+        public static let runs = "Runs"
+        /// The `fs` functions.
+        public static let files = "Files"
+        /// `require`.
+        public static let modules = "Modules"
+        /// What a script can reach and how long it may run.
+        public static let sandbox = "Sandbox and limits"
+    }
+
+    /// One chapter of the manual: its heading, and its text with the heading line included.
+    public struct Chapter: Hashable, Sendable {
+        public let title: String
+        public let text: String
+    }
+
+    /// The manual's chapters in order. The first is the title and introduction, before any `##` heading.
+    public static let chapters: [Chapter] = text.components(separatedBy: "\n## ").enumerated().map { index, part in
+        let body = part.trimmingCharacters(in: .newlines)
+        let title = index == 0 ? "" : String(body.prefix { !$0.isNewline })
+        return Chapter(title: title, text: index == 0 ? body : "## " + body)
+    }
+
+    /// The manual as a host gives it to agents: each chapter whose heading is a key of `replacements` gives way to
+    /// the text given for it, or is left out when that is nil, and `appending` chapters follow at the end. A
+    /// replacement or appended chapter starts with its own `## ` heading.
+    public static func text(replacing replacements: [String: String?] = [:], appending: [String] = []) -> String {
+        let kept = chapters.compactMap { chapter -> String? in
+            guard let replacement = replacements[chapter.title] else { return chapter.text }
+            return replacement?.trimmingCharacters(in: .newlines)
+        }
+        let added = appending.map { $0.trimmingCharacters(in: .newlines) }
+        return (kept + added).joined(separator: "\n\n")
+    }
 }

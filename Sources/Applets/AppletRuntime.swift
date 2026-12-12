@@ -51,9 +51,11 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
     static let timerIntervals = 1.0...86_400.0
     static let maxLaneLength = 32
 
-    private var stateStore: AppletStateStore
-    private let files: AppletFiles
-    private let modules: AppletModules
+    /// Where `State` is kept; nil when the script has no `State`.
+    private var stateStore: AppletStateStore?
+    /// The folder `fs` and `require` reach; nil when the script has neither.
+    private let files: AppletFiles?
+    private let modules: AppletModules?
     private let capabilities: AppletCapabilities
     private let configure: AppletConfiguration
     private let limits: LuaLimits
@@ -76,6 +78,8 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
     private var given: [String: AppletValue] = [:]
     private var rendering = false
     private var drawingFrame = false
+    /// What the host's own functions ask about the step under way.
+    private lazy var hostContext = AppletHostContext(runtime: self)
     private var frameRevision = 0
     private weak var lastLiveCommand: MTLCommandBuffer?
     @MainActor private var framesInFlight = 0
@@ -98,19 +102,20 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
 
     /// `capabilities` decides what the script may run, and so which run functions it has.
     /// `scriptFolder`, the script's folder as a path from the files' root, is where `require` looks first.
+    /// Without `files` the script has no `fs` and no `require`; without `stateStore` it has no `State`.
     init(
-        files: AppletFiles,
+        files: AppletFiles?,
         scriptFolder: String? = nil,
-        stateStore: AppletStateStore,
+        stateStore: AppletStateStore?,
         capabilities: AppletCapabilities = [],
-        configure: @escaping AppletConfiguration = { _ in },
+        configure: @escaping AppletConfiguration = { _, _ in },
         limits: LuaLimits = AppletRuntime.limits,
         watchdogSeconds: Double = AppletRuntime.watchdogSeconds
     ) {
         self.stateStore = stateStore
         self.configure = configure
         self.files = files
-        modules = AppletModules(files: files, scriptFolder: scriptFolder)
+        modules = files.map { AppletModules(files: $0, scriptFolder: scriptFolder) }
         self.capabilities = capabilities
         self.limits = limits
         watchdog = watchdogSeconds
@@ -310,8 +315,11 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             register(on: state)
             let chartBudget = "local chartValueBudget = \(limits.maxValues)\n"
             try state.run(chartBudget + AppletPrelude.source, name: "applets")
+            if let withdrawn = withdrawnGlobals {
+                try state.run(withdrawn, name: "applets")
+            }
             setRunning(state)
-            try configure(state)
+            try configure(state, hostContext)
             lua = state
             try state.run(script, name: "applet")
         } catch {
@@ -559,19 +567,16 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             self.record(arguments.first?.stringValue ?? "")
             return []
         }
-        lua.register("state_read", in: "__host") { [unowned self] arguments in
-            [try self.stateStore.read(Self.stateKey(arguments))]
+        if stateStore != nil {
+            registerState(on: lua)
         }
-        lua.register("state_write", in: "__host") { [unowned self] arguments in
-            guard !self.rendering else {
-                throw LuaError(kind: .host, message: "Set State during load or in a handler, outside render().")
-            }
-            let key = try Self.stateKey(arguments)
-            try self.stateStore.write(arguments[1], for: key)
-            return []
+        registerJSON(on: lua)
+        if let files {
+            registerFiles(files, on: lua)
         }
-        registerFiles(on: lua)
-        registerModules(on: lua)
+        if let modules {
+            registerModules(modules, on: lua)
+        }
         registerRuns(on: lua)
         registerTimers(on: lua)
         lua.register("scroll_to", in: "__host") { [unowned self] arguments in
@@ -593,14 +598,45 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         registerInteractions(on: lua)
     }
 
+    /// `State`: values kept for the script between interpreters, readable anywhere, written outside `render()`.
+    private func registerState(on lua: LuaState) {
+        lua.register("state_read", in: "__host") { [unowned self] arguments in
+            [try self.stateStore?.read(Self.stateKey(arguments)) ?? .nil]
+        }
+        lua.register("state_write", in: "__host") { [unowned self] arguments in
+            guard !self.rendering else {
+                throw LuaError(kind: .host, message: "Set State during load or in a handler, outside render().")
+            }
+            let key = try Self.stateKey(arguments)
+            try self.stateStore?.write(arguments[1], for: key)
+            return []
+        }
+    }
+
+    /// Lua that takes away the globals the prelude built over what this script was not given, so that a script
+    /// without files finds no `fs` rather than functions that fail, and `require` says why it cannot load.
+    private var withdrawnGlobals: String? {
+        var lines: [String] = []
+        if files == nil {
+            lines.append("fs = nil")
+            lines.append(
+                #"function require() error("require is not available: this applet has no files to load modules from", 2) end"#
+            )
+        }
+        if stateStore == nil {
+            lines.append("State = nil")
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
     /// What `require` compiles: a Lua file of the applet's files, found as `AppletModules` says. The prelude keeps
     /// what each module returned, so a module runs once per interpreter.
-    private func registerModules(on lua: LuaState) {
+    private func registerModules(_ modules: AppletModules, on lua: LuaState) {
         lua.registerChunkLoader("load_module", in: "__host") { [unowned self] arguments in
             guard let name = arguments.first?.stringValue else {
                 throw LuaError(kind: .host, message: "require needs a module name, such as require(\"lib.stats\")")
             }
-            let module = try self.modules.resolve(name) { self.moduleLookups.append($0) }
+            let module = try modules.resolve(name) { self.moduleLookups.append($0) }
             return (module.source, module.path)
         }
     }
@@ -612,31 +648,31 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         return key
     }
 
-    /// The `fs` and `json` functions. Reading is allowed anywhere a script runs; writing only from a handler, so
-    /// that drawing the interface never changes the project.
-    private func registerFiles(on lua: LuaState) {
-        lua.register("read", in: "__host") { [unowned self] arguments in
+    /// The `fs` functions. Reading is allowed anywhere a script runs; writing only from a handler, so that drawing
+    /// the interface never changes the project.
+    private func registerFiles(_ files: AppletFiles, on lua: LuaState) {
+        lua.register("read", in: "__host") { arguments in
             let path = try Self.path(arguments, function: "fs.read")
-            return [try self.files.read(path).map(LuaValue.string) ?? .nil]
+            return [try files.read(path).map(LuaValue.string) ?? .nil]
         }
-        lua.register("read_json", in: "__host") { [unowned self] arguments in
+        lua.register("read_json", in: "__host") { arguments in
             let path = try Self.path(arguments, function: "fs.read_json")
-            guard let text = try self.files.read(path) else { return [.nil] }
+            guard let text = try files.read(path) else { return [.nil] }
             return [try Self.naming(path) { try AppletData.decodeJSON(text) }]
         }
-        lua.register("read_csv", in: "__host") { [unowned self] arguments in
+        lua.register("read_csv", in: "__host") { arguments in
             let path = try Self.path(arguments, function: "fs.read_csv")
-            guard let text = try self.files.read(path) else { return [.nil] }
+            guard let text = try files.read(path) else { return [.nil] }
             let separator = arguments.count > 1 ? arguments[1].stringValue?.first : nil
             return [try Self.naming(path) {
                 try AppletData.decodeCSV(text, separator: separator ?? ",", maxCells: AppletFiles.maxCells)
             }]
         }
-        lua.register("exists", in: "__host") { [unowned self] arguments in
-            [.bool(try self.files.exists(try Self.path(arguments, function: "fs.exists")))]
+        lua.register("exists", in: "__host") { arguments in
+            [.bool(try files.exists(try Self.path(arguments, function: "fs.exists")))]
         }
-        lua.register("list", in: "__host") { [unowned self] arguments in
-            let entries = try self.files.list(arguments.first?.stringValue ?? "")
+        lua.register("list", in: "__host") { arguments in
+            let entries = try files.list(arguments.first?.stringValue ?? "")
             return [.table(LuaTable(array: entries.map { entry in
                 .table(LuaTable(fields: [
                     "name": .string(entry.name),
@@ -653,16 +689,20 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             guard arguments.count > 1, let text = arguments[1].stringValue else {
                 throw LuaError(kind: .host, message: "fs.write needs the text to write after the path")
             }
-            try self.files.write(text, to: path)
+            try files.write(text, to: path)
             return []
         }
         lua.register("write_json", in: "__host") { [unowned self] arguments in
             try self.refuseWhileRendering("fs.write_json")
             let path = try Self.path(arguments, function: "fs.write_json")
             let text = try AppletData.encodeJSON(arguments.count > 1 ? arguments[1] : .nil, pretty: true)
-            try self.files.write(text + "\n", to: path)
+            try files.write(text + "\n", to: path)
             return []
         }
+    }
+
+    /// `json.decode` and `json.encode`, which touch no file and so are there for every script.
+    private func registerJSON(on lua: LuaState) {
         lua.register("json_decode", in: "__host") { arguments in
             guard let text = arguments.first?.stringValue else {
                 throw LuaError(kind: .host, message: "json.decode needs JSON text")
@@ -686,8 +726,13 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
             lua.register("start_\(index + 1)", in: "__host") { [unowned self] arguments in
                 try self.refuseOutsideHandlers(name)
                 let value = try Self.source(arguments, function: name, what: function.argument)
-                if function.requiresFile, try !self.files.exists(value) {
-                    throw LuaError(kind: .host, message: "\(name): there is no \(value) in the project's files")
+                if function.requiresFile {
+                    guard let files = self.files else {
+                        throw LuaError(kind: .host, message: "\(name) needs a file, and this applet has no files")
+                    }
+                    guard try files.exists(value) else {
+                        throw LuaError(kind: .host, message: "\(name): there is no \(value) in the project's files")
+                    }
                 }
                 let request = AppletRunRequest(function: function, value: value)
                 let id = try self.queue(request, options: arguments, function: name)
@@ -849,6 +894,17 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         guard !rendering else {
             throw LuaError(kind: .host, message: "\(function) cannot run inside render(); write files from a handler such as on_tap")
         }
+    }
+
+    /// Whether `render()` is running, for the host's functions. Read on the interpreter thread.
+    var isRendering: Bool { rendering }
+
+    /// Whether a handler is running, for the host's functions. Read on the interpreter thread.
+    var isHandling: Bool { handling }
+
+    /// A line the host's functions add to the log of the step under way.
+    func hostLog(_ text: String) {
+        record(text)
     }
 
     private func record(_ text: String) {

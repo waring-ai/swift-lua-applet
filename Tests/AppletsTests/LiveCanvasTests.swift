@@ -25,7 +25,7 @@ struct LiveCanvasTests {
     func loadExample(
         name: String = "TwoPass",
         extra: String = "",
-        configure: @escaping AppletConfiguration = { _ in }
+        configure: @escaping AppletConfiguration = { _, _ in }
     ) async throws -> AppletSession {
         let code = try exampleSource(name: name)
         let script = try folder.write(code + "\n" + extra, to: "Applets/Main.lua")
@@ -533,7 +533,7 @@ struct LiveCanvasTests {
                     observed(frame.width)
                 end }
             end
-            """) { lua in
+            """) { lua, _ in
                 lua.register("observed") { arguments in
                     if let width = arguments.first?.doubleValue {
                         sizes.withLock { $0.append(Int(width)) }
