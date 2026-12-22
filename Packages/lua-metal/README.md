@@ -514,7 +514,7 @@ Each live frame and each Lua-owned command buffer allows 16 passes and a total o
 
 Primitives are `point`, `line`, `lineStrip`, `triangle`, and `triangleStrip`. Each stage has independent buffer, texture, and sampler slots 0–7. Inline MSL buffer arguments are fixed-size, read-only, and at most 4096 bytes each. Bind reflected resource structs using argument buffers. A vertex layout can fetch attributes from a larger buffer. A draw checks the bound data against Metal pipeline reflection.
 
-Each state allows 32 live render and compute pipelines combined, 32 live samplers, and separate 32 MiB budgets for buffers and textures. One buffer accepts up to 4 MiB. Each Lua-created target is at most 2048 × 2048. A pass allows 4096 encoder commands, 256 draws, 262144 total vertices, and 1 MiB of inline uploads. Source is limited to 65536 bytes.
+Each state allows 32 live render and compute pipelines combined, 32 live samplers, a 32 MiB budget for buffers and a separate 256 MiB budget for textures. The depth and multisample attachments of a live drawable count towards the texture budget. One buffer accepts up to 4 MiB. Each Lua-created target is at most 2048 × 2048. A pass allows 4096 encoder commands, 256 draws, 262144 total vertices, and 1 MiB of inline uploads. Source is limited to 65536 bytes.
 
 ### Command buffers, blits, and synchronization
 

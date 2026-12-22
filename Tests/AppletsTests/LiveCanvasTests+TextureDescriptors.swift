@@ -1,9 +1,23 @@
+import Foundation
 import LuaMetal
 import LuaSandbox
 import Metal
 import Testing
 
 extension LiveCanvasTests {
+    /// The fixture also checks the 256 MiB texture budget.
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func textureDescriptorFixturePasses() throws {
+        let root = URL(filePath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let fixture = root.appending(path: "Packages/lua-metal/Tests/TextureDescriptors.lua")
+        let source = try String(contentsOf: fixture, encoding: .utf8)
+            .replacing("local metal = require(\"metal\")\n", with: "\n")
+        let lua = try LuaState()
+        try lua.installModule("metal", open: luaopen_metal)
+        try lua.run(source, name: "texture descriptors")
+    }
+
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
     func textureUploadsAndMipmapsFollowLiveFrameSubmission() throws {
         let lua = try LuaState()

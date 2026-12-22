@@ -23,7 +23,7 @@ extension AppletNode.Kind {
     var takesTapGesture: Bool {
         switch self {
         case .vstack, .hstack, .zstack, .grid, .flow, .section, .text, .image, .badge, .progress, .lines: true
-        case .gauge, .shape, .groupbox: true
+        case .gauge, .shape, .groupbox, .canvas2d: true
         default: false
         }
     }

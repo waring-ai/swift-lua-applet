@@ -61,7 +61,7 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
     enum Kind: String, CaseIterable, Sendable {
         case vstack, hstack, zstack, scroll, grid, flow, section, spacer, divider, hsplit, vsplit
         case tabs, sidebar, tab, disclosure, table, column
-        case text, image, progress, badge, canvas
+        case text, image, progress, badge, canvas, canvas2d
         case lines
         case button, textfield, texteditor, toggle, picker, slider, stepper, menu, popover
         case datepicker, colorpicker, controlgroup
@@ -120,6 +120,7 @@ nonisolated struct AppletNode: Identifiable, Hashable, Sendable {
     var options: [Option] = []
     var children: [AppletNode] = []
     var canvasImage: CGImage?
+    var drawing: AppletCanvas2D?
     /// What a chart mark plots, already in its chart's axis types.
     var points: [AppletChartPoint] = []
     /// A chart's own series colours, in order, when the script chose them.

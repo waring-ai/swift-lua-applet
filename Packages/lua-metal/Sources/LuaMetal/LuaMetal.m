@@ -1080,8 +1080,8 @@ static MetalHandle *allocateTexture(lua_State *L, Context *context, NSUInteger w
     size_t cost = MAX(4096, ((row + 255) & ~(size_t)255) * height * samples);
     BOOL depth = format == MTLPixelFormatDepth32Float;
     MetalHandle *handle = newHandle(L, depth ? DEPTH : TEXTURE, sizeof(MetalHandle));
-    if (cost > ResourceBudget - context->textureBytes) lua_gc(L, LUA_GCCOLLECT);
-    if (cost > ResourceBudget - context->textureBytes) luaL_error(L, "Metal texture limit reached");
+    if (cost > TextureBudget - context->textureBytes) lua_gc(L, LUA_GCCOLLECT);
+    if (cost > TextureBudget - context->textureBytes) luaL_error(L, "Metal texture limit reached");
     BOOL overBudget = NO;
     @autoreleasepool {
         id<MTLDevice> device = queueFor(context).device;
@@ -1097,8 +1097,8 @@ static MetalHandle *allocateTexture(lua_State *L, Context *context, NSUInteger w
         id<MTLTexture> texture = [device newTextureWithDescriptor:desc];
         if (texture) {
             cost = MAX(cost, texture.allocatedSize);
-            if (cost > ResourceBudget - context->textureBytes) lua_gc(L, LUA_GCCOLLECT);
-            overBudget = cost > ResourceBudget - context->textureBytes;
+            if (cost > TextureBudget - context->textureBytes) lua_gc(L, LUA_GCCOLLECT);
+            overBudget = cost > TextureBudget - context->textureBytes;
         }
         if (texture && !overBudget) {
             if (pixels) [texture replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0

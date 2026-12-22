@@ -1027,6 +1027,9 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                 node.props["value"] = selection
             }
         }
+        if kind == .canvas2d {
+            node.drawing = try AppletCanvas2D(node: node, commands: table.fields["drawing"])
+        }
         if kind == .canvas {
             if node.handlers.contains("frame") {
                 guard node.props["shader"] == nil, node.props["texture"] == nil, node.children.isEmpty else {

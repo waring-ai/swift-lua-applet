@@ -6,6 +6,7 @@ import Foundation
 /// to cross into Swift: the tree handed back holds only plain values.
 nonisolated enum AppletPrelude {
     static let source = AppletChartFunctionPrelude.source + "\n"
+        + AppletCanvas2DPrelude.source + "\n"
         + AppletChartStylePrelude.source + "\n"
         + AppletChartPresentationPrelude.source + "\n" + #"""
         local host = __host
@@ -20,7 +21,7 @@ nonisolated enum AppletPrelude {
         local kinds = {
           "vstack", "hstack", "zstack", "scroll", "grid", "flow", "section", "spacer", "divider", "hsplit", "vsplit",
           "tabs", "sidebar", "tab", "disclosure", "table", "column",
-          "text", "image", "progress", "badge", "canvas",
+          "text", "image", "progress", "badge", "canvas", "canvas2d",
           "lines",
           "button", "textfield", "texteditor", "toggle", "picker", "slider", "stepper", "menu", "popover",
           "datepicker", "colorpicker", "controlgroup",
@@ -38,7 +39,7 @@ nonisolated enum AppletPrelude {
         local tapTargets = {
           vstack = true, hstack = true, zstack = true, grid = true, flow = true, section = true, text = true, image = true,
           badge = true, progress = true, lines = true, gauge = true, shape = true, groupbox = true,
-          button = true, column = true,
+          button = true, column = true, canvas2d = true,
         }
         -- A control group joins buttons and menus into one control.
         local groupItems = { button = true, menu = true }
@@ -567,6 +568,8 @@ nonisolated enum AppletPrelude {
                 entry[event] = value
                 state.handlers[id] = entry
                 node.handlers[#node.handlers + 1] = event
+              elseif kind == "canvas2d" and key == "draw" then
+                fn = value
               elseif kind == "canvas" and key == "on_frame" then
                 if type(value) ~= "function" then error("on_frame must be a function", 0) end
                 state.frames[id] = value
@@ -667,12 +670,18 @@ nonisolated enum AppletPrelude {
               end
             end
           end
-          if fn ~= nil then data = sampleChartFunction(node, data, fn) end
+          if kind == "canvas2d" then
+            recordCanvas2D(node, fn)
+          elseif fn ~= nil then
+            data = sampleChartFunction(node, data, fn)
+          end
           local index = 0
           for position = 1, last do
             local child = rawget(spec, position)
             if type(child) == "table" then
-              if marks[kind] then
+              if kind == "canvas2d" then
+                error("ui.canvas2d '" .. id .. "' takes no children", 0)
+              elseif marks[kind] then
                 error("ui." .. kind .. " '" .. id .. "' takes its rows as data = rows, not as a child", 0)
               elseif kind == "column" then
                 error("ui.column '" .. id .. "' shows one field of its table's rows and takes no children", 0)

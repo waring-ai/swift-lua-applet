@@ -96,8 +96,8 @@ function clearTemporaryTargets()
 end
 
 function checkTargetPins(pinned)
-    -- A 32 MiB request triggers a full collection under the shared texture budget.
-    assert(not pcall(metal.makeRenderTexture, 2048, 2048, "rgba16Float"))
+    -- A request for the whole 256 MiB texture budget triggers a full collection before it fails.
+    assert(not pcall(metal.makeTextureDescriptor, {type="2dArray", width=2048, height=2048, arrayLength=16}))
     assert((weakTargets[1] ~= nil) == pinned and (weakTargets[2] ~= nil) == pinned)
 end
 

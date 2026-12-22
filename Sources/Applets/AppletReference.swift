@@ -73,6 +73,7 @@ public nonisolated enum AppletReference {
         | `spacer` | | `min` |
         | `divider` | | |
         | `text` | the text | `font` (`title`, `headline`, `body`, `caption`), `size`, `weight` (`regular`, `medium`, `semibold`, `bold`), `mono`, `selectable`, `lines`; `markdown`, `italic`, `strikethrough`, `underline`, `text_align`, `truncate`, `symbol` (see Text and display) |
+        | `canvas2d` | accessibility label | `draw`, `view_width`, `view_height`, `width`, `height` (see 2D canvas) |
         | `canvas` | | `on_frame`, `interactive`, `texture` or `shader`, `vertices`, `value`, `animated`, `height` (see Native Metal module and Metal canvas) |
         | `image` | SF Symbol name | `size`, `color`, `rendering` (`monochrome`, `hierarchical`, `palette`, `multicolor`), `colors`, `effect` |
         | `progress` | label | `value` 0 to 1; omit for a spinner; `style` (`linear`, `circular`) |
@@ -314,8 +315,8 @@ public nonisolated enum AppletReference {
         end
         ```
 
-        - **Taps.** `on_tap()` on a stack, grid, flow, section, group box, text, image, badge, progress, gauge, shape
-          or lines makes the whole element, padding and gaps included, a click target with a link pointer, so a
+        - **Taps.** `on_tap()` on a stack, grid, flow, section, group box, text, image, badge, progress, gauge, shape,
+          2D canvas or lines makes the whole element, padding and gaps included, a click target with a link pointer, so a
           stack of an icon and a label is one target. Controls handle their own clicks.
         - **Hover.** `on_hover(inside)` on an element hears true when the pointer settles over it and false when it
           settles outside. Passing straight over an element sends nothing, so a sweep across a list stays cheap.
@@ -324,8 +325,8 @@ public nonisolated enum AppletReference {
           Columns, menu items, a `controlgroup`'s items and a `section` directly in a `form` are drawn by what holds
           them, so they take no `on_hover` or `context_menu`, and such a section is no `ui.scroll_to` target.
         - **Animation.** `animation = "default"` (or `"spring"`) on an element animates what changes inside it
-          between renders: sizes, positions, colours, text. `animated = true` is short for `"default"`, except on a
-          canvas, where it runs the frame clock. `animation = "none"` keeps an element out of an animation around it.
+          between renders: sizes, positions, colours, text. `animated = true` is short for `"default"`, except on
+          `ui.canvas`, where it runs the frame clock. `animation = "none"` keeps an element out of an animation around it.
           Put it on the root to animate the whole applet.
         - **Transitions.** `transition = "opacity"`, `"slide"` or `"scale"` says how an element comes and goes,
           including when `hidden` changes; it animates even without `animation` around it. Give such elements an
@@ -395,6 +396,52 @@ public nonisolated enum AppletReference {
         - `value` on an input is its starting value: after that the control keeps what the person typed. When a later
           render passes a different `value` than the render before, the control takes the new one, so a control
           bound to a database column follows the data.
+
+        ## 2D canvas
+
+        `ui.canvas2d` draws paths, shapes and text in a native SwiftUI Canvas. Give it a `draw` function.
+        The applet calls it once per render to record the drawing in order. Change a variable in a handler
+        to redraw. Resizing fits and centres the drawing without calling Lua again.
+
+        ```lua
+        function render()
+          return ui.canvas2d{ "Rolling hills", view_width = 320, height = 160,
+            draw = function(c, w, h)
+              c:rect(0, 0, w, h, {fill = {"#436BA0", "#FFDDB5"}})
+              c:circle(238, 60, 25, {fill = "#FFF3B5"})
+              c:path({
+                {"move", 0, 90}, {"curve", 85, 35, 155, 150, w, 75},
+                {"line", w, h}, {"line", 0, h}, {"close"}
+              }, {fill = "#234E56", stroke = "#327076", line_width = 2})
+              c:text("Dusk", 16, 136, {color = "#FFFFFF", size = 18, anchor = "leading"})
+            end }
+        end
+        ```
+
+        - `draw(c, w, h)` receives the drawing context and logical size. `view_width` and `view_height`
+          default to the element's `width` and `height`, falling back to 320 and 240. Dimensions are 1 to 65536.
+          The element takes the available width and defaults to 240 points tall; `max_height = "fill"` fills the
+          height, as for a live canvas. The origin is at the top left,
+          y increases downwards and the drawing is clipped to its logical bounds. The label describes it to
+          VoiceOver. Taps and hover apply to the whole element.
+        - Use `c:rect(x, y, width, height, style)`, `c:ellipse(x, y, width, height, style)`,
+          `c:circle(cx, cy, radius, style)` or `c:line(x1, y1, x2, y2, style)`. A rectangle can take
+          `corner_radius` in its style. All style tables are optional.
+        - `c:path(segments, style)` takes a list. Begin each subpath with `{"move", x, y}`, then use
+          `{"line", x, y}`, quadratic Bézier `{"quad", cx, cy, x, y}` or cubic Bézier
+          `{"curve", c1x, c1y, c2x, c2y, x, y}`. End with `{"close"}` to join the starting point.
+        - Set `fill` to a colour or a gradient of up to eight colours, such as
+          `{"accent", "#FFAA66", direction = "horizontal"}`. Directions are vertical (default), horizontal,
+          diagonal and radial. Set `stroke` to a colour and `line_width` to 0.01–1024 (default 1).
+          A stroke alone draws an outline. With neither setting, lines and paths use an ink stroke and
+          other shapes use an accent fill. Every style accepts `opacity` from 0 to 1.
+        - `c:text(string, x, y, style)` takes `color` (default ink), `size` (1–512, default 13) and
+          `anchor` (leading, center or trailing, default center). The anchor is at mid-height.
+        - `c:translate(x, y)`, `c:rotate(degrees)` clockwise and `c:scale(x, y)` affect subsequent commands.
+          One scale factor applies to both axes. Pair `c:save()` and `c:restore()` to scope transforms.
+          Use up to 64 nested saves. A zero scale or excessive transform fails the render.
+        - Keep the context inside `draw`. Each drawing allows 4096 commands including path segments,
+          65536 bytes of text and coordinates from −1000000 to 1000000. The usual value transfer limit applies.
 
         ## Native Metal module
 
@@ -569,6 +616,13 @@ public nonisolated enum AppletReference {
         A frame supports up to 16 passes including compute dispatches, region uploads and presentation. Pixel readback requires a completed
         frame. Frame errors pause the canvas and show their message until the applet renders again.
 
+        The canvas takes the available width and defaults to 240 points tall. For a scene that fills the window,
+        leave `height` out, set `max_height = "fill"` and give the root stack `scroll = false`; a number instead
+        of `"fill"` limits it. In a scrolling applet there is no height to fill, so it stays at 240, and a
+        `height` always wins. Depth and multisample attachments are the size of the drawable and count towards
+        the 256 MiB of live textures an applet may hold. Depth is 4 bytes a pixel, 56 MiB in a full-screen 5K
+        window; `sampleCount` multiplies both colour and depth, so 4 samples fit up to about 8 million pixels.
+
         Set `interactive = true` on a live canvas to receive `frame.input`. Click the canvas to take
         control. Escape returns focus to the host immediately. Clicking away, switching windows, or
         removing the canvas clears held controls. Each canvas has its own input.
@@ -592,7 +646,8 @@ public nonisolated enum AppletReference {
         drawable width and height in pixels, elapsed seconds, and the number passed as `value`.
         These are the only bound resources. Metal clip-space depth runs from 0 to 1.
         `vertices` defaults to 3 and accepts multiples of 3 through 65535. Source is limited to 65536 bytes.
-        The canvas defaults to 240 points tall and redraws on changes. Set `animated = true` for 30 fps.
+        The canvas defaults to 240 points tall, or fills the height as a live canvas does, and redraws on
+        changes. Set `animated = true` for 30 fps.
         Shader compiler errors appear in the canvas. This rotating tetrahedron is a complete applet:
 
         ```lua

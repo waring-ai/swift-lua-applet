@@ -20,7 +20,10 @@
 #define CONTEXT "lua-metal.context"
 // Opaque triangles keep the default geometry offset of zero.
 enum { ProceduralFunctionIndex = 1 };
-enum { SlotCount = 8, MaxBytes = 4096, PassVertexLimit = 262144, ResourceBudget = 32 << 20 };
+enum { SlotCount = 8, MaxBytes = 4096, PassVertexLimit = 262144 };
+// Live textures have their own budget: a full-window drawable's depth and multisample attachments count towards it.
+// Buffers, heaps, acceleration structures and readback staging use ResourceBudget.
+enum { ResourceBudget = 32 << 20, TextureBudget = 256 << 20 };
 enum { MaxPendingCommands = 16 };
 enum { FramePassLimit = 16 };
 

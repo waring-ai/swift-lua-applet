@@ -9,6 +9,7 @@ import Testing
 
     let examples = GalleryExample.all
     #expect(examples.contains { $0.title == "Sales Chart" })
+    #expect(examples.contains { $0.title == "Harbour Light" })
     let checkout = URL(filePath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
     let originals = try FileManager.default.contentsOfDirectory(

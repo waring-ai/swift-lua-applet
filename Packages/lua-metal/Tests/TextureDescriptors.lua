@@ -16,8 +16,16 @@ reject(function()
     metal.makeTextureDescriptor{width = 4, height = 4, mipmapLevelCount = 4}
 end, "mipmapLevelCount")
 reject(function()
-    metal.makeTextureDescriptor{type = "2dArray", width = 2048, height = 2048, arrayLength = 10}
+    metal.makeTextureDescriptor{type = "2dArray", width = 2048, height = 2048, arrayLength = 17}
 end, "texture limit")
+do
+    -- 128 MiB fits the 256 MiB texture budget. Another 144 MiB beside it does not.
+    local half = metal.makeTextureDescriptor{type = "2dArray", width = 2048, height = 2048, arrayLength = 8}
+    reject(function()
+        metal.makeTextureDescriptor{type = "2dArray", width = 2048, height = 2048, arrayLength = 9}
+    end, "texture limit")
+    assert(half)
+end
 
 local mipped = metal.makeTextureDescriptor{width = 4, height = 4, mipmapLevelCount = 3, renderTarget = true}
 mipped:writeRegion(0, 0, 4, 4, red:rep(16))

@@ -244,6 +244,12 @@ struct AppletNodeView: View {
             AppletTextView(node: node)
         case .lines:
             AppletLinesView(node: node)
+        case .canvas2d:
+            if let drawing = node.drawing {
+                AppletCanvas2DView(drawing: drawing)
+                    .modifier(AppletCanvasHeight(node: node))
+                    .accessibilityLabel(node.string("label") ?? "Drawing")
+            }
         case .canvas:
             Group {
                 if node.handlers.contains("frame") {
@@ -274,7 +280,7 @@ struct AppletNodeView: View {
                     AppletCanvasView(node: node)
                 }
             }
-                .frame(height: node.number("height") == nil ? 240 : nil)
+                .modifier(AppletCanvasHeight(node: node))
         case .image:
             AppletSymbolView(node: node)
         case .progress:

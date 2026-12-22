@@ -60,9 +60,9 @@ static size_t alignedRow(NSUInteger row) {
 }
 
 static void checkTextureBudget(lua_State *L, Context *context, NSUInteger cost) {
-    if (cost > ResourceBudget) luaL_error(L, "Metal texture limit reached");
-    if (context->textureBytes + cost > ResourceBudget) lua_gc(L, LUA_GCCOLLECT);
-    if (context->textureBytes + cost > ResourceBudget) luaL_error(L, "Metal texture limit reached");
+    if (cost > TextureBudget) luaL_error(L, "Metal texture limit reached");
+    if (context->textureBytes + cost > TextureBudget) lua_gc(L, LUA_GCCOLLECT);
+    if (context->textureBytes + cost > TextureBudget) luaL_error(L, "Metal texture limit reached");
 }
 
 static void retainTexture(MetalHandle *handle, Context *context, id<MTLTexture> texture, NSUInteger cost) {
@@ -136,9 +136,9 @@ int makeTextureDescriptor(lua_State *L) {
             texture = [device newTextureWithDescriptor:descriptor];
         }
         if (texture && !heap) cost = MAX(cost, texture.allocatedSize);
-        if (texture && cost <= ResourceBudget - context->textureBytes) retainTexture(handle, context, texture, cost);
+        if (texture && cost <= TextureBudget - context->textureBytes) retainTexture(handle, context, texture, cost);
     }
-    if (cost > ResourceBudget - context->textureBytes && !handle->object)
+    if (cost > TextureBudget - context->textureBytes && !handle->object)
         return luaL_error(L, "Metal texture limit reached");
     return handle->object ? 1 : luaL_error(L, heap ? "Metal heap has insufficient space for texture"
                                                  : "Unable to allocate Metal texture");

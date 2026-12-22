@@ -39,11 +39,29 @@ makes `analysis.fit("sample.csv", { on_done = function(run) print(run.output) en
 The runner receives the function descriptor, its string argument and a timeout. It implements execution and cancellation.
 The session serializes runs and supplies `runs.get(id)`, `runs.last()`, `runs.list()`, `runs.busy()` and `runs.cancel(id)`.
 
-`AppletReference.text` documents the controls, charts, Metal canvas, persistent state, file functions and execution limits.
+`AppletReference.text` documents the controls, charts, 2D and Metal canvases, persistent state, file functions and execution limits.
 Layouts follow the width they are given without the script measuring anything: `ui.grid{ min_column_width = 120 }`
 fits as many columns as the width holds, `max_column_width` keeps them from spreading apart, and `ui.flow` wraps
 children of different widths onto new lines. Resizing a window re-lays out the applet in SwiftUI without running Lua.
 File access is confined to the supplied directory. Call `session.refresh()` after data changes and `await session.reload()` after script changes.
+
+### Drawing with SwiftUI Canvas
+
+Use `ui.canvas2d` for shapes, Bézier paths, text, gradients and transforms. The `draw` callback runs during
+each applet render. SwiftUI fits the drawing to the available space and preserves its aspect ratio on resize.
+
+```lua
+function render()
+  return ui.canvas2d{ "Sunrise", view_width = 320, height = 160,
+    draw = function(c, w, h)
+      c:rect(0, 0, w, h, {fill = {"#445A90", "#FFBB80"}})
+      c:circle(w / 2, h, 60, {fill = "#FFF0B7"})
+    end }
+end
+```
+
+See [Harbour Light](Packages/lua-metal/Gallery/Applets/HarbourLight.lua) in the gallery to move the sun with
+a slider. The **2D canvas** chapter in `AppletReference.text` lists all commands and limits.
 
 ### Scripts that are not files
 
