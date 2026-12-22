@@ -69,8 +69,10 @@ public final class AppletSession {
     @ObservationIgnored private var timerTasks: [Int: Task<Void, Never>] = [:]
     /// Timers whose tick is waiting its turn, so a slow script is not handed a pile of them.
     @ObservationIgnored private var queuedTicks: Set<Int> = []
-    /// Whether timers tick. The view turns them off while it is off screen.
+    /// Whether timers tick. The last view to leave the screen turns them off.
     @ObservationIgnored private var timersActive = true
+    /// How many views show the applet to the person. A count, since one session can be drawn in several places.
+    private var visibleViews = 0
     private(set) var runtime: AppletRuntime?
     private(set) var frameRevision = 0
     @ObservationIgnored private var started = false
@@ -178,6 +180,9 @@ public final class AppletSession {
 
     /// What the script printed, oldest first.
     public var logLines: [String] { log.map(\.text) }
+
+    /// Whether a view shows the applet to the person. A view made with `countsAsOnScreen: false` does not count.
+    public var isOnScreen: Bool { visibleViews > 0 }
 
     /// Whether a run the script asked for is waiting or running.
     public var hasActiveRuns: Bool {
@@ -289,10 +294,26 @@ public final class AppletSession {
         currentRuns.values.forEach { $0.task.cancel() }
     }
 
-    /// Lets the script's timers tick, or holds them, as when the applet is off screen. A held timer ticks again
-    /// at its next interval once let go.
+    /// Lets the script's timers tick, or holds them. A held timer ticks again at its next interval once let go.
+    ///
+    /// Views do this themselves: timers tick once one appears and are held when the last one is gone. Call it to hold
+    /// the timers of a session no view has shown yet.
     public func setTimersActive(_ isActive: Bool) {
         timersActive = isActive
+    }
+
+    // MARK: - Views
+
+    /// A view began showing the applet.
+    func viewAppeared() {
+        visibleViews += 1
+        timersActive = true
+    }
+
+    /// A view stopped showing the applet. Timers go on while another still shows it.
+    func viewDisappeared() {
+        visibleViews = max(0, visibleViews - 1)
+        if visibleViews == 0 { timersActive = false }
     }
 
     // MARK: - Running

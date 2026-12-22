@@ -90,6 +90,12 @@ anything the person could not do (a hidden or disabled element, an option a pick
 `AppletActionError` that says why. An element with `confirm` returns `.awaitingConfirmation` and puts the question to
 the person; only they can answer it.
 
+### Several views of one session
+
+A session can be drawn by more than one `AppletView`. `session.isOnScreen` is true while any of them is visible, and
+timers are held once the last one is gone. A view the person does not see, such as one drawn offscreen for a
+screenshot, should not count: make it with `AppletView(session: session, countsAsOnScreen: false)`.
+
 ### Theme and manual
 
 Applets draw in the system's colours. Pass a palette of your own with `AppletView(session:).appletTheme(theme)`.

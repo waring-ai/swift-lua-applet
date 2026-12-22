@@ -11,7 +11,7 @@ public typealias AppletConfiguration = @Sendable (LuaState, AppletHostContext) t
 ///
 /// The applet's runtime keeps it up to date. Read it only on the interpreter thread, from inside the functions an
 /// `AppletConfiguration` registered: anywhere else its answers describe no step at all.
-public final class AppletHostContext: @unchecked Sendable {
+public nonisolated final class AppletHostContext: @unchecked Sendable {
     private weak var runtime: AppletRuntime?
 
     // MARK: - Init

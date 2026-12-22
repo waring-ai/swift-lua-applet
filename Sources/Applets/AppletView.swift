@@ -3,12 +3,16 @@ import SwiftUI
 /// A running applet: its interface, the script's error if it has one, and what it printed.
 public struct AppletView: View {
     private let session: AppletSession
+    private let countsAsOnScreen: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.hostAppletTheme) private var hostTheme
     @State private var isShowingLog = false
 
-    public init(session: AppletSession) {
+    /// Pass false for `countsAsOnScreen` when the person does not see the view, such as one drawn only to be captured
+    /// as an image. It then leaves the session's `isOnScreen` and its timers as they are.
+    public init(session: AppletSession, countsAsOnScreen: Bool = true) {
         self.session = session
+        self.countsAsOnScreen = countsAsOnScreen
     }
 
     public var body: some View {
@@ -25,10 +29,12 @@ public struct AppletView: View {
             }
         }
         .environment(\.appletTheme, theme)
-        .task(id: ObjectIdentifier(session)) { await session.ensureLoaded() }
+        .task { await session.ensureLoaded() }
         // An applet off screen keeps its timers but does not tick, so a hidden panel does not poll.
-        .onAppear { session.setTimersActive(true) }
-        .onDisappear { session.setTimersActive(false) }
+        .onAppear { if countsAsOnScreen { session.viewAppeared() } }
+        .onDisappear { if countsAsOnScreen { session.viewDisappeared() } }
+        // Given another session, the view leaves the old one and appears for the new one.
+        .id(ObjectIdentifier(session))
     }
 
     private var theme: AppletTheme {
