@@ -44,6 +44,8 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
     /// How long a step may take before its caller gives up. Lua's own limits stop a script in
     /// about two seconds; this is for the C library calls the instruction hook cannot interrupt.
     static let watchdogSeconds = 10.0
+    /// How long the host's functions may wait on something outside the script in one step, on top of the limits above.
+    static let hostWaitSeconds = 30.0
     static let maxLogLines = 200
     static let maxLogLineLength = 2_000
     static let maxTimers = 16
@@ -60,6 +62,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
     private let configure: AppletConfiguration
     private let limits: LuaLimits
     private let watchdog: Double
+    private let hostWait: AppletHostWait
     private let thread: LuaThread
     private let lock = NSLock()
     // Guarded by `lock`: read off the thread to cancel.
@@ -110,7 +113,8 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         capabilities: AppletCapabilities = [],
         configure: @escaping AppletConfiguration = { _, _ in },
         limits: LuaLimits = AppletRuntime.limits,
-        watchdogSeconds: Double = AppletRuntime.watchdogSeconds
+        watchdogSeconds: Double = AppletRuntime.watchdogSeconds,
+        hostWaitSeconds: Double = AppletRuntime.hostWaitSeconds
     ) {
         self.stateStore = stateStore
         self.configure = configure
@@ -119,6 +123,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         self.capabilities = capabilities
         self.limits = limits
         watchdog = watchdogSeconds
+        hostWait = AppletHostWait(allowance: hostWaitSeconds)
         thread = LuaThread(name: "Lua applet")
     }
 
@@ -260,12 +265,31 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
                 focus = nil
                 _ = once.resume(step)
             }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + watchdog) { [weak self] in
-                // Still running after this long means a C library call the hook cannot reach.
-                // Answer the caller and leave the thread to finish on its own.
-                if once.resume(stopped) { self?.abandon() }
-            }
+            watch(once, for: watchdog, waited: hostWait.seconds, orAnswer: stopped)
         }
+    }
+
+    /// Answers the caller with `stopped` when its step is still running after `seconds`, which means a C library call
+    /// the hook cannot reach, and leaves the thread to finish on its own. Time the host has waited since `waited` was
+    /// read is given back first.
+    private func watch(_ once: Once, for seconds: Double, waited: Double, orAnswer stopped: AppletStep) {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds) { [weak self] in
+            guard once.isWaiting else { return }
+            if let self {
+                let waitedNow = hostWait.seconds
+                if waitedNow > waited {
+                    return watch(once, for: waitedNow - waited, waited: waitedNow, orAnswer: stopped)
+                }
+            }
+            if once.resume(stopped) { self?.abandon() }
+        }
+    }
+
+    /// Runs `body` on the interpreter thread without counting its time as the script's.
+    func waitOnHost<T>(_ body: () throws -> T) rethrows -> T {
+        hostWait.begin()
+        defer { lua?.extendDeadline(by: hostWait.end()) }
+        return try body()
     }
 
     private func abandon() {
@@ -289,6 +313,8 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
         init(_ continuation: CheckedContinuation<AppletStep, Never>) {
             self.continuation = continuation
         }
+
+        var isWaiting: Bool { lock.withLock { continuation != nil } }
 
         func resume(_ step: AppletStep) -> Bool {
             let waiting = lock.withLock {
@@ -386,6 +412,7 @@ nonisolated final class AppletRuntime: @unchecked Sendable {
     }
 
     private func begin(_ values: [String: AppletValue], runs: AppletRunSnapshot) {
+        hostWait.beginStep()
         self.values = values
         snapshot = runs
         writes = [:]

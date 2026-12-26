@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Tabs along the top, or a sidebar down the side. Either way one of the element's tabs shows
-/// at a time, and which one is the element's value.
+/// at a time, and which one is the element's value. A sidebar becomes a tab bar where the width is
+/// compact, as on an iPhone, since the two would not fit beside each other.
 struct AppletTabsView: View {
     let node: AppletNode
     let session: AppletSession
@@ -9,6 +10,7 @@ struct AppletTabsView: View {
     /// it while the tab bar or the sidebar stays put, unless the tab says `scroll = false`.
     let fills: Bool
     @Environment(\.appletTheme) private var theme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private var tabs: [AppletNode] { node.tabs }
 
@@ -18,7 +20,7 @@ struct AppletTabsView: View {
     }
 
     var body: some View {
-        if node.kind == .sidebar {
+        if node.kind == .sidebar, horizontalSizeClass != .compact {
             HStack(alignment: .top, spacing: 0) {
                 sidebar
                     .frame(width: min(max(node.number("sidebar_width") ?? 180, 80), 400))
@@ -30,7 +32,9 @@ struct AppletTabsView: View {
         } else {
             VStack(alignment: .leading, spacing: 0) {
                 if node.string("style") == "segmented" { segments } else { bar }
-                pane(inset: EdgeInsets(top: 12, leading: 0, bottom: 0, trailing: 0))
+                // A sidebar's tabs count on the room it keeps around them, so they do not touch the screen's edges.
+                let side: CGFloat = node.kind == .sidebar ? 16 : 0
+                pane(inset: EdgeInsets(top: 12, leading: side, bottom: side, trailing: side))
             }
         }
     }
@@ -63,6 +67,13 @@ struct AppletTabsView: View {
 
     // MARK: - Tab bar
 
+    #if os(macOS)
+    private static let barPadding: CGFloat = 4
+    #else
+    /// Tall enough for a finger.
+    private static let barPadding: CGFloat = 10
+    #endif
+
     private var bar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 2) {
@@ -70,7 +81,7 @@ struct AppletTabsView: View {
                     let isSelected = tab.id == selected?.id
                     Button { select(tab) } label: {
                         AppletTabLabel(tab: tab)
-                            .padding(.horizontal, 10).padding(.top, 4).padding(.bottom, 8)
+                            .padding(.horizontal, 10).padding(.top, Self.barPadding).padding(.bottom, Self.barPadding + 4)
                             .overlay(alignment: .bottom) {
                                 Rectangle().fill(isSelected ? theme.accent : .clear).frame(height: 2)
                             }

@@ -38,11 +38,11 @@ struct AppletCanvasView: View {
     }
 }
 
-private struct CanvasSurface: NSViewRepresentable {
+private struct CanvasSurface: MetalViewRepresentable {
     let renderer: CanvasRenderer
     let node: AppletNode
 
-    func makeNSView(context: Context) -> MTKView {
+    func makeMetalView(context: Context) -> MTKView {
         let view = MTKView(frame: .zero, device: renderer.device)
         view.depthStencilPixelFormat = .depth32Float
         view.clearColor = MTLClearColorMake(0, 0, 0, 1)
@@ -50,16 +50,16 @@ private struct CanvasSurface: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: MTKView, context: Context) {
+    func updateMetalView(_ view: MTKView, context: Context) {
         renderer.vertices = node.integer("vertices") ?? 3
         renderer.value = Float(node.number("value") ?? 0)
         view.delegate = renderer
         view.isPaused = !node.flag("animated")
         view.enableSetNeedsDisplay = view.isPaused
-        view.needsDisplay = true
+        view.requestFrame()
     }
 
-    static func dismantleNSView(_ view: MTKView, coordinator: ()) {
+    static func dismantleMetalView(_ view: MTKView, coordinator: ()) {
         view.isPaused = true
         (view.delegate as? CanvasRenderer)?.onFailure = nil
         view.delegate = nil

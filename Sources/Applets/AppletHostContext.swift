@@ -34,6 +34,14 @@ public nonisolated final class AppletHostContext: @unchecked Sendable {
         runtime?.isHandling ?? false
     }
 
+    /// Runs `body`, which blocks the interpreter thread until something outside the script answers, such as another
+    /// device, without counting the wait as time the script ran. A step gets `AppletRuntime.hostWaitSeconds` of this;
+    /// waits past that count as usual. `body` has to give up by itself, since a script cannot be stopped inside it.
+    public func waiting<T>(_ body: () throws -> T) rethrows -> T {
+        guard let runtime else { return try body() }
+        return try runtime.waitOnHost(body)
+    }
+
     /// Adds a line to the applet's log, where the person and the agent read what the script printed.
     public func log(_ text: String) {
         runtime?.hostLog(text)

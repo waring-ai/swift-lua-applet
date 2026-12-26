@@ -1,4 +1,3 @@
-import AppKit
 import Charts
 import SwiftUI
 
@@ -195,7 +194,16 @@ struct AppletChart3DProjectedView: View {
     }
 
     private var shouldOrbit: Bool {
-        isOrbiting ?? (camera.isInteractive && (selection != .brush || NSEvent.modifierFlags.contains(.option)))
+        isOrbiting ?? (camera.isInteractive && (selection != .brush || isOptionKeyDown))
+    }
+
+    /// Option turns a brush drag into an orbit. A touch has no such key, so there the brush keeps the drag.
+    private var isOptionKeyDown: Bool {
+        #if os(macOS)
+        NSEvent.modifierFlags.contains(.option)
+        #else
+        false
+        #endif
     }
 
     private func rotated(by translation: CGSize) -> CameraAngles {

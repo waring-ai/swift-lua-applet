@@ -70,6 +70,43 @@ struct AppletHostContextTests {
         session.stop()
     }
 
+    /// A host function that waits longer than the script and the watchdog allow, as one asking another device does.
+    @Test func timeSpentWaitingOnTheHostIsNotTheScripts() async {
+        let step = await Self.waitingStep(hostWaitSeconds: 5)
+        #expect(step.problem == nil)
+        #expect(step.tree?.string("label") == "answered")
+    }
+
+    @Test func aStepCannotWaitOnTheHostForEver() async {
+        let step = await Self.waitingStep(hostWaitSeconds: 0.05)
+        #expect(step.problem != nil)
+        #expect(step.tree == nil)
+    }
+
+    private static func waitingStep(hostWaitSeconds: Double) async -> AppletStep {
+        let runtime = AppletRuntime(
+            files: nil,
+            stateStore: nil,
+            configure: { lua, context in
+                lua.register("ask", in: "host") { _ in
+                    context.waiting { Thread.sleep(forTimeInterval: 0.6) }
+                    return []
+                }
+            },
+            limits: LuaLimits(memoryBytes: 32 << 20, instructions: 20_000_000, seconds: 0.3),
+            watchdogSeconds: 0.5,
+            hostWaitSeconds: hostWaitSeconds
+        )
+        defer { runtime.shutdown() }
+        return await runtime.load(script: """
+            function render()
+              host.ask()
+              for _ = 1, 100000 do end
+              return ui.text{ "answered" }
+            end
+            """, values: [:], runs: AppletRunSnapshot())
+    }
+
     @Test func eachLoadInstallsTheHostsFunctionsAfresh() async throws {
         let installs = Counter()
         let session = AppletSession(source: "function render() return ui.text{ tostring(host.ready) } end", name: "Again") {

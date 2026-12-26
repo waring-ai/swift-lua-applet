@@ -112,6 +112,13 @@ public final class LuaState: @unchecked Sendable {
         return read(klua_native_state(state), base + 2)
     }
 
+    /// Gives the running call `seconds` more before its deadline, for time a host function spent waiting on something
+    /// outside the script. Call it only from inside a host function. The instruction limit stays as it was.
+    public func extendDeadline(by seconds: Double) {
+        guard seconds > 0, seconds.isFinite else { return }
+        klua_extend_deadline(state, UInt64(seconds * 1_000_000_000))
+    }
+
     // MARK: - Running scripts
 
     /// Compiles and runs a chunk. `name` prefixes its error messages, as in `applet:12: …`.

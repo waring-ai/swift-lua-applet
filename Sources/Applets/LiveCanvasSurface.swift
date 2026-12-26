@@ -1,7 +1,7 @@
 import MetalKit
 import SwiftUI
 
-struct LiveCanvasSurface: NSViewRepresentable {
+struct LiveCanvasSurface: MetalViewRepresentable {
     let session: AppletSession
     let canvasID: String
     let revision: Int
@@ -11,7 +11,7 @@ struct LiveCanvasSurface: NSViewRepresentable {
         Coordinator(session: session, canvasID: canvasID)
     }
 
-    func makeNSView(context: Context) -> InteractiveMetalView {
+    func makeMetalView(context: Context) -> InteractiveMetalView {
         let view = InteractiveMetalView(frame: .zero, device: MTLCreateSystemDefaultDevice())
         view.colorPixelFormat = .bgra8Unorm
         view.preferredFramesPerSecond = 30
@@ -19,12 +19,12 @@ struct LiveCanvasSurface: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: InteractiveMetalView, context: Context) {
+    func updateMetalView(_ view: InteractiveMetalView, context: Context) {
         view.interactive = interactive
         context.coordinator.update(view, revision: revision)
     }
 
-    static func dismantleNSView(_ view: InteractiveMetalView, coordinator: Coordinator) {
+    static func dismantleMetalView(_ view: InteractiveMetalView, coordinator: Coordinator) {
         view.isPaused = true
         view.releaseInput()
         view.delegate = nil
@@ -38,7 +38,7 @@ struct LiveCanvasSurface: NSViewRepresentable {
         private let start = CACurrentMediaTime()
         private var revision = 0
         private var pending: Task<Void, Never>?
-        private var errorLabel: NSTextField?
+        private var errorLabel: MetalMessageView?
 
         init(session: AppletSession, canvasID: String) {
             self.session = session
@@ -66,7 +66,7 @@ struct LiveCanvasSurface: NSViewRepresentable {
 
         func draw(in view: MTKView) {
             guard let view = view as? InteractiveMetalView, pending == nil, !view.isPaused,
-                  view.window != nil, !view.isHiddenOrHasHiddenAncestor,
+                  view.window != nil, !view.isOutOfSight,
                   view.drawableSize.width > 0, view.drawableSize.height > 0,
                   let drawable = view.currentDrawable else { return }
             let frame = LiveCanvasFrame(target: drawable.texture, drawable: drawable, input: view.sampleInput())
@@ -81,14 +81,7 @@ struct LiveCanvasSurface: NSViewRepresentable {
         private func show(_ message: String, in view: InteractiveMetalView) {
             view.releaseInput()
             view.isPaused = true
-            let label = NSTextField(wrappingLabelWithString: message)
-            label.frame = view.bounds.insetBy(dx: 8, dy: 8)
-            label.autoresizingMask = [.width, .height]
-            label.textColor = .white
-            label.backgroundColor = .black
-            label.drawsBackground = true
-            view.addSubview(label)
-            errorLabel = label
+            errorLabel = view.showMessage(message)
         }
     }
 }

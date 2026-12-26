@@ -103,6 +103,24 @@ import Testing
         #expect(try #require(throws: LuaError.self) { try lua.call("spin") }.kind == .deadline)
     }
 
+    @Test func timeAHostFunctionWaitedCanBeGivenBack() throws {
+        for isGivenBack in [true, false] {
+            let lua = try LuaState(limits: LuaLimits(instructions: 1 << 40, seconds: 0.2))
+            lua.register("wait") { [unowned lua] _ in
+                Thread.sleep(forTimeInterval: 0.3)
+                if isGivenBack { lua.extendDeadline(by: 0.3) }
+                return []
+            }
+            // Long enough after the wait for the instruction hook to look at the clock.
+            try lua.run("function go() wait() for _ = 1, 100000 do end return 'done' end", name: "wait")
+            if isGivenBack {
+                #expect(try lua.call("go").first?.stringValue == "done")
+            } else {
+                #expect(try #require(throws: LuaError.self) { try lua.call("go") }.kind == .deadline)
+            }
+        }
+    }
+
     @Test func cancelStopsARunningCallForGood() async throws {
         let lua = try LuaState(limits: LuaLimits(instructions: .max, seconds: 30))
         try lua.run("function spin() while true do end end function fine() return 1 end", name: "test")

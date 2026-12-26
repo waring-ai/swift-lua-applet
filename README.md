@@ -1,6 +1,6 @@
 # Swift Lua Applet
 
-Embed native SwiftUI applets described by sandboxed Lua 5.4 scripts. Requires Swift 6.2 and macOS 15 or later.
+Embed native SwiftUI applets described by sandboxed Lua 5.4 scripts. Requires Swift 6.2 and macOS 15 or iOS 26 or later.
 
 Add the package in Xcode or SwiftPM:
 

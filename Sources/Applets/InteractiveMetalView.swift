@@ -1,8 +1,12 @@
+#if os(macOS)
 import MetalKit
 import LuaSandbox
+import SwiftUI
 
 /// Owns input only between a deliberate click and release. Lua never participates in focus changes.
 final class InteractiveMetalView: MTKView {
+    static let hint = "Click for controls · Esc to release"
+
     var interactive = false {
         didSet {
             if !interactive { releaseInput() }
@@ -110,19 +114,19 @@ final class InteractiveMetalView: MTKView {
             releaseInput()
             return
         }
-        input.modifiers = event.modifierFlags
+        input.modifiers = EventModifiers(event.modifierFlags)
         input.key(event, down: true)
     }
 
     override func keyUp(with event: NSEvent) {
         guard input.captured else { return super.keyUp(with: event) }
-        input.modifiers = event.modifierFlags
+        input.modifiers = EventModifiers(event.modifierFlags)
         input.key(event, down: false)
     }
 
     override func flagsChanged(with event: NSEvent) {
         guard input.captured else { return super.flagsChanged(with: event) }
-        input.modifiers = event.modifierFlags
+        input.modifiers = EventModifiers(event.modifierFlags)
     }
 
     // MARK: - Pointer
@@ -134,7 +138,7 @@ final class InteractiveMetalView: MTKView {
             x: (point.x - bounds.minX) * drawableSize.width / bounds.width,
             y: (isFlipped ? point.y - bounds.minY : bounds.maxY - point.y) * drawableSize.height / bounds.height
         )
-        input.modifiers = event.modifierFlags
+        input.modifiers = EventModifiers(event.modifierFlags)
     }
 
     private func button(_ event: NSEvent, down: Bool) {
@@ -199,3 +203,14 @@ final class InteractiveMetalView: MTKView {
         input.scroll.y += event.scrollingDeltaY
     }
 }
+
+private extension EventModifiers {
+    init(_ flags: NSEvent.ModifierFlags) {
+        self = []
+        if flags.contains(.shift) { insert(.shift) }
+        if flags.contains(.control) { insert(.control) }
+        if flags.contains(.option) { insert(.option) }
+        if flags.contains(.command) { insert(.command) }
+    }
+}
+#endif

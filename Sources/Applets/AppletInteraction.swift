@@ -46,7 +46,7 @@ private struct AppletPointerTarget: ViewModifier {
                 .contentShape(Rectangle())
                 .onTapGesture { if isActive { session.tap(node) } }
                 .onHover(perform: hover)
-                .pointerStyle(isActive ? .link : nil)
+                .modifier(AppletLinkPointer(isActive: isActive))
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { if isActive { session.tap(node) } }
         } else if tracksHover {
@@ -58,5 +58,18 @@ private struct AppletPointerTarget: ViewModifier {
 
     private func hover(_ inside: Bool) {
         if tracksHover { session.hover(node, inside: inside) }
+    }
+}
+
+/// Shows that an element can be clicked: the link pointer on a Mac, and a highlight under an iPad's pointer.
+private struct AppletLinkPointer: ViewModifier {
+    let isActive: Bool
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content.pointerStyle(isActive ? .link : nil)
+        #else
+        content.hoverEffect(.highlight, isEnabled: isActive)
+        #endif
     }
 }

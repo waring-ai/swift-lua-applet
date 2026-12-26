@@ -11,6 +11,11 @@ struct AppletTableRowActions: ViewModifier {
         table.handlers.contains("open") || table.children.contains { $0.kind != .column }
     }
 
+    /// The table's `row_menu`.
+    static func menuItems(of table: AppletNode) -> [AppletNode] {
+        table.children.filter { $0.kind != .column }
+    }
+
     @ViewBuilder func body(content: Content) -> some View {
         if Self.applies(to: node) {
             content.contextMenu(forSelectionType: AppletTableRow.ID.self) { ids in
@@ -29,7 +34,7 @@ struct AppletTableRowActions: ViewModifier {
     }
 
     private var menuItems: [AppletNode] {
-        node.children.filter { $0.kind != .column }
+        Self.menuItems(of: node)
     }
 
     private func keys(_ ids: Set<AppletTableRow.ID>) -> AppletValue {

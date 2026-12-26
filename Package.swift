@@ -10,7 +10,7 @@ let appSettings: [SwiftSetting] = [
 
 let package = Package(
     name: "swift-lua-applet",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v15), .iOS(.v26)],
     products: [
         .executable(name: "AppletGallery", targets: ["AppletGallery"]),
         .library(name: "LuaMetal", targets: ["LuaMetal"]),

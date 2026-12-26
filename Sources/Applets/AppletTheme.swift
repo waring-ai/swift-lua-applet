@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 /// The colours an applet is drawn in. A script names them (`ink`, `accent`, `field`…) rather than choosing colours
@@ -49,17 +48,17 @@ public nonisolated struct AppletTheme: Sendable {
         warnBg: Color? = nil
     ) {
         self.isDark = isDark
-        self.ink = ink ?? Color(nsColor: .labelColor)
-        self.ink2 = ink2 ?? Color(nsColor: .secondaryLabelColor)
-        self.ink3 = ink3 ?? Color(nsColor: .tertiaryLabelColor)
+        self.ink = ink ?? AppletSystemColor.ink
+        self.ink2 = ink2 ?? AppletSystemColor.ink2
+        self.ink3 = ink3 ?? AppletSystemColor.ink3
         self.accent = accent ?? .accentColor
         self.ok = ok ?? .green
         self.warn = warn ?? .orange
         self.bad = bad ?? .red
-        self.panel = panel ?? Color(nsColor: .windowBackgroundColor)
-        self.field = field ?? Color(nsColor: .labelColor).opacity(isDark ? 0.07 : 0.045)
-        self.line = line ?? Color(nsColor: .separatorColor)
-        self.hair = hair ?? Color(nsColor: .separatorColor)
+        self.panel = panel ?? AppletSystemColor.panel
+        self.field = field ?? AppletSystemColor.ink.opacity(isDark ? 0.07 : 0.045)
+        self.line = line ?? AppletSystemColor.separator
+        self.hair = hair ?? AppletSystemColor.separator
         self.warnBg = warnBg ?? Color.orange.opacity(0.12)
     }
 

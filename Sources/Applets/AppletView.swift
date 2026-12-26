@@ -195,9 +195,9 @@ struct AppletNodeView: View {
             .defaultScrollAnchor(scrollAnchor, for: .sizeChanges)
             .modifier(AppletScrollReader(scope: node.id, session: session))
         case .hsplit:
-            HSplitView { panes }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            AppletSplitView(axis: .horizontal) { panes }
         case .vsplit:
-            VSplitView { panes }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            AppletSplitView(axis: .vertical) { panes }
         case .grid:
             // The runtime has already refused settings the grid cannot use.
             AppletGridLayout(
@@ -270,7 +270,7 @@ struct AppletNodeView: View {
                         .id(node.id)
                         .overlay(alignment: .bottomTrailing) {
                             if node.flag("interactive") {
-                                Text("Click for controls · Esc to release")
+                                Text(InteractiveMetalView.hint)
                                     .font(.caption)
                                     .padding(5)
                                     .foregroundStyle(.white)
@@ -372,13 +372,26 @@ struct AppletNodeView: View {
         }
         switch node.string("style") {
         case "segmented": choices.pickerStyle(.segmented).labelsHidden()
+        #if os(macOS)
         case "radio": choices.pickerStyle(.radioGroup)
+        #else
+        case "radio": choices.pickerStyle(.inline)
+        #endif
         case "inline": choices.pickerStyle(.inline)
         default: choices.pickerStyle(.menu)
         }
     }
 
     @ViewBuilder private var slider: some View {
+        #if os(macOS)
+        track
+        #else
+        // iOS reads a slider's label out but does not draw it.
+        if label.isEmpty { track } else { LabeledContent { track } label: { Text(label).accessibilityHidden(true) } }
+        #endif
+    }
+
+    @ViewBuilder private var track: some View {
         if let step, step > 0 {
             Slider(value: numberBinding, in: range, step: step) { Text(label) }
         } else {

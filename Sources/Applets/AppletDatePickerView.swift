@@ -65,7 +65,9 @@ private struct AppletDatePickerStyle: ViewModifier {
 
     @ViewBuilder func body(content: Content) -> some View {
         switch name {
+        #if os(macOS)
         case "field": content.datePickerStyle(.field)
+        #endif
         case "graphical": content.datePickerStyle(.graphical)
         default: content.datePickerStyle(.compact)
         }

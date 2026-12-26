@@ -200,6 +200,10 @@ void klua_set_budget(klua_State *S, int64_t instructions, uint64_t deadline_upti
     S->killed = atomic_load_explicit(&S->cancelled, memory_order_relaxed) ? KLUA_KILLED_CANCELLED : KLUA_ALIVE;
 }
 
+void klua_extend_deadline(klua_State *S, uint64_t nanoseconds) {
+    if (S->deadline != 0) S->deadline += nanoseconds;
+}
+
 void klua_cancel(klua_State *S) {
     atomic_store_explicit(&S->cancelled, 1, memory_order_relaxed);
 }

@@ -46,6 +46,8 @@ struct lua_State *klua_native_state(klua_State *S);
 ** uptime deadline in nanoseconds (0 for none). Clears an earlier budget or deadline stop.
 */
 void klua_set_budget(klua_State *S, int64_t instructions, uint64_t deadline_uptime_ns);
+/* Moves an armed deadline back, for time a host function spent waiting on something else. */
+void klua_extend_deadline(klua_State *S, uint64_t nanoseconds);
 /* Stops the state for good. Safe from any thread. */
 void klua_cancel(klua_State *S);
 int klua_killed(klua_State *S);

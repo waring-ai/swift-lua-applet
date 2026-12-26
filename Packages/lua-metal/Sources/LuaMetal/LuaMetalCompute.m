@@ -279,7 +279,9 @@ static MTLSize threadgroupSize(lua_State *L, int options, MTLSize grid,
     NSUInteger height = MIN(grid.height, MIN(limit.height, MIN(8, total / width)));
     MTLSize group = MTLSizeMake(width, height, 1);
     MTLSize required = MTLSizeMake(0, 0, 0);
-    if (@available(macOS 26.0, *)) required = state.requiredThreadsPerThreadgroup;
+#if !TARGET_OS_SIMULATOR  // The simulator's Metal lacks the property.
+    if (@available(macOS 26.0, iOS 26.0, *)) required = state.requiredThreadsPerThreadgroup;
+#endif
     if (required.width) group = required;
     if (!options) return group;
     lua_pushliteral(L, "threadsPerThreadgroup");
@@ -357,11 +359,13 @@ static void checkIndirectThreadgroup(lua_State *L, MTLSize group, __unsafe_unret
     if (group.width > limit.width || group.height > limit.height ||
         group.width * group.height > state.maxTotalThreadsPerThreadgroup)
         luaL_argerror(L, 4, "threadgroup dimensions exceed Metal pipeline limits");
-    if (@available(macOS 26.0, *)) {
+#if !TARGET_OS_SIMULATOR
+    if (@available(macOS 26.0, iOS 26.0, *)) {
         MTLSize required = state.requiredThreadsPerThreadgroup;
         if (required.width && (group.width != required.width || group.height != required.height || required.depth != 1))
             luaL_argerror(L, 4, "threadgroup dimensions must match the kernel requirement");
     }
+#endif
 }
 
 static void checkComputeBudget(lua_State *L, Context *context, NSUInteger passes, NSUInteger threads) {

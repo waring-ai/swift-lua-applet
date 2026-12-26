@@ -1,5 +1,5 @@
-import AppKit
 import LuaSandbox
+import SwiftUI
 
 /// Accumulates transitions between display ticks, including a press and release within one tick.
 struct LiveCanvasInput {
@@ -30,12 +30,15 @@ struct LiveCanvasInput {
 
     private var keys = Controls()
     private var buttons = Controls()
+    #if os(macOS)
     private var keyNames: [UInt16: String] = [:]
+    #endif
     var captured = false
     var position = CGPoint.zero
     var scroll = CGPoint.zero
-    var modifiers: NSEvent.ModifierFlags = []
+    var modifiers: EventModifiers = []
 
+    #if os(macOS)
     mutating func key(_ event: NSEvent, down: Bool) {
         let code = event.keyCode
         if down {
@@ -66,6 +69,7 @@ struct LiveCanvasInput {
             keys.set(name, down: false)
         }
     }
+    #endif
 
     mutating func button(_ number: Int, down: Bool) {
         let names = ["left", "right", "middle"]

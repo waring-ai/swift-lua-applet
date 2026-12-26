@@ -7,7 +7,8 @@ public nonisolated enum AppletReference {
     public static let text = #"""
         # Lua applets
 
-        An applet is a Lua 5.4 script that describes an interface using native macOS controls.
+        An applet is a Lua 5.4 script that describes an interface using native controls. It opens on a Mac, and the app it
+        runs in may also open it on the person's iPhone or iPad (see Small screens under Layout).
 
         ## Shape of a script
 
@@ -188,6 +189,10 @@ public nonisolated enum AppletReference {
         - **Splits.** `ui.hsplit` puts its children side by side and `ui.vsplit` one above another, with a bar
           between each that the person drags. A pane's `min_width`, `ideal_width` and `max_width` (or heights in a
           vsplit) bound it. A split needs a height: use it as the root, in a `scroll = false` tab, or give it one.
+        - **Small screens.** On an iPhone the interface is about 390 points wide. A sidebar becomes a tab bar there and the
+          panes of an hsplit go one above another. A table wider than its room scrolls sideways on iPhone and iPad. Prefer
+          `ui.flow` and `ui.grid{ min_column_width = ... }` to an hstack of many controls or large fixed widths. A
+          touch screen has no pointer: nothing may depend on `on_hover`, a `help` text or a keyboard shortcut.
         - **Disclosure.** `ui.disclosure{ "Title", ... }` hides its children until the person opens it. `ui.get(id)`
           is true while it is open.
         - **Menu.** `ui.menu{ "More", ui.button{ "Suspend", on_tap = suspend }, ui.divider{}, ... }` lists actions
@@ -221,7 +226,7 @@ public nonisolated enum AppletReference {
           a disclosure triangle. Without a `key`, a row's key counts parents before their children. Nested rows count
           toward the 1,000 rows and 20,000 cells.
         - **Column layout.** `customizable = true` lets the person hide columns and drag them into another order from
-          the header; the layout lasts while the applet is open.
+          the header, on a Mac; the layout lasts while the applet is open.
         - Showing another tab, picking a row and opening a disclosure each render the applet again, after
           `on_change(value)` if there is one, so `render()` can read them with `ui.get` and build only what shows.
 

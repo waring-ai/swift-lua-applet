@@ -980,11 +980,13 @@ static int drawMesh(lua_State *L) {
     __unsafe_unretained id<MTLRenderPipelineState> state = (__bridge id<MTLRenderPipelineState>)scope->pipeline->handle.object;
     luaL_argcheck(L, threads > 0 && (NSUInteger)threads <= state.maxTotalThreadsPerMeshThreadgroup,
                   3, "invalid mesh threadgroup width");
-    if (@available(macOS 26.0, *)) {
+#if !TARGET_OS_SIMULATOR
+    if (@available(macOS 26.0, iOS 26.0, *)) {
         MTLSize required = state.requiredThreadsPerMeshThreadgroup;
         if (required.width && (required.width != (NSUInteger)threads || required.height != 1 || required.depth != 1))
             return luaL_argerror(L, 3, "threadgroup dimensions do not match the mesh pipeline");
     }
+#endif
     validateDraw(L, scope, cost, groups);
     scope->draws++;
     scope->vertices += cost * groups;
@@ -1093,7 +1095,11 @@ static MetalHandle *allocateTexture(lua_State *L, Context *context, NSUInteger w
             desc.sampleCount = samples;
         }
         if (depth || samples > 1 || format == MTLPixelFormatStencil8) desc.storageMode = MTLStorageModePrivate;
+#if TARGET_OS_OSX
         if (pixels) desc.storageMode = device.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
+#else
+        if (pixels) desc.storageMode = MTLStorageModeShared;
+#endif
         id<MTLTexture> texture = [device newTextureWithDescriptor:desc];
         if (texture) {
             cost = MAX(cost, texture.allocatedSize);

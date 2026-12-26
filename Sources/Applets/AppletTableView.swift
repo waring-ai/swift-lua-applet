@@ -8,25 +8,34 @@ struct AppletTableView: View {
     let node: AppletNode
     let session: AppletSession
     @Environment(\.appletTheme) private var theme
+    #if os(macOS)
     /// The row a table that takes no picks shows as clicked, so that its row actions know which row they are for.
     @State private var clickedRow: AppletTableRow.ID?
+    #endif
 
     /// A column, where its cells are in each row, and how it sorts.
-    private struct Column: Identifiable {
+    struct Column: Identifiable {
         let index: Int
         let node: AppletNode
         let sort: AppletTableSort
         var id: String { node.id }
     }
 
-    private static let headerHeight: CGFloat = 28
-    private static let rowHeight: CGFloat = 24
+    #if os(macOS)
+    static let headerHeight: CGFloat = 28
+    static let rowHeight: CGFloat = 24
     /// A row whose cells carry a second line.
-    private static let tallRowHeight: CGFloat = 38
+    static let tallRowHeight: CGFloat = 38
+    #else
+    // Tall enough to touch.
+    static let headerHeight: CGFloat = 36
+    static let rowHeight: CGFloat = 44
+    static let tallRowHeight: CGFloat = 52
+    #endif
     /// The room the table leaves above its first row and below its last.
     private static let inset: CGFloat = 6
     /// How many rows a table shows before it scrolls, when the script gave it no height.
-    private static let shownRows = 12
+    static let shownRows = 12
 
     private var columns: [Column] {
         node.children.enumerated().compactMap { index, child in
@@ -36,9 +45,7 @@ struct AppletTableView: View {
     }
 
     var body: some View {
-        table
-            .modifier(AppletTableRowActions(node: node, session: session))
-            .scrollContentBackground(.hidden)
+        sized
             .background(theme.field)
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(theme.line, lineWidth: 0.5))
@@ -52,10 +59,31 @@ struct AppletTableView: View {
             .frame(height: node.number("height") == nil ? naturalHeight : nil)
     }
 
-    private var naturalHeight: CGFloat {
-        let rowHeight = node.rows.contains { !$0.subtitles.isEmpty } ? Self.tallRowHeight : Self.rowHeight
-        return Self.headerHeight + CGFloat(min(max(node.rows.count, 2), Self.shownRows)) * rowHeight + Self.inset
+    private var sized: some View {
+        #if os(macOS)
+        table
+            .modifier(AppletTableRowActions(node: node, session: session))
+            .scrollContentBackground(.hidden)
+        #else
+        AppletTouchTable(node: node, session: session, columns: columns, sort: currentSort, rowHeight: rowHeight)
+        #endif
     }
+
+    private var rowHeight: CGFloat {
+        node.rows.contains { !$0.subtitles.isEmpty } ? Self.tallRowHeight : Self.rowHeight
+    }
+
+    private var naturalHeight: CGFloat {
+        Self.headerHeight + CGFloat(min(max(node.rows.count, 2), Self.shownRows)) * rowHeight + Self.inset
+    }
+
+    private var currentSort: AppletTableSort? {
+        let stored = AppletTableSort.valueID(of: node).flatMap { session.values[$0] }
+        return AppletTableSort.current(of: node, stored: stored, columns: columns.map(\.sort))
+    }
+
+    #if os(macOS)
+    // MARK: - The Mac's table
 
     /// One `Table` for each way of picking rows, flat or with disclosure rows. A table without picks still tracks
     /// the clicked row when it has row actions.
@@ -93,50 +121,13 @@ struct AppletTableView: View {
         TableColumnForEach(columns) { column in
             let width = column.node.number("width").flatMap { $0.isFinite ? CGFloat(max(20, $0)) : nil }
             TableColumn(Text(verbatim: column.node.string("label") ?? ""), sortUsing: column.sort) { row in
-                cell(row, at: column.index, in: column.node)
+                AppletTableCell(row: row, index: column.index, column: column.node, session: session)
             }
             .width(min: width ?? 40, ideal: width, max: width)
             .alignment(alignment(of: column.node))
             .customizationID(column.id)
             // Resizing stays as it always was; hiding and moving columns is the script's to offer.
             .disabledCustomizationBehavior(node.flag("customizable") ? [] : [.visibility, .reorder])
-        }
-    }
-
-    /// One cell: a button when the column has a symbol and an `on_tap`, a capsule for `style = "badge"`, and
-    /// otherwise text, with the column's `subtitle` field under it.
-    @ViewBuilder private func cell(_ row: AppletTableRow, at index: Int, in column: AppletNode) -> some View {
-        let value = row.cells[index]
-        let text = value == .null ? "" : value.text
-        let tint = theme.appletColor(column.tints[text] ?? column.string("color"))
-        if let symbol = column.string("symbol"), column.handlers.contains("tap") {
-            Button { session.tap(column, value: row.key) } label: {
-                AppletButtonLabel(title: text, symbol: symbol)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(tint ?? theme.ink2)
-            .accessibilityLabel(column.string("help") ?? column.string("label") ?? symbol)
-            .modifier(AppletCellHelp(text: column.string("help")))
-        } else if column.string("style") == "badge" {
-            if value != .null {
-                Text(verbatim: text).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(tint ?? theme.accent)
-                    .lineLimit(1)
-                    .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(Capsule().fill((tint ?? theme.accent).opacity(0.14)))
-            }
-        } else {
-            let subtitle = index < row.subtitles.count ? row.subtitles[index] : .null
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    if let symbol = column.string("symbol") { Image(systemName: symbol) }
-                    Text(verbatim: text).font(.system(size: 12, design: column.flag("mono") ? .monospaced : .default))
-                }
-                .foregroundStyle(tint ?? theme.ink)
-                if subtitle != .null {
-                    Text(verbatim: subtitle.text).font(.system(size: 11)).foregroundStyle(theme.ink3)
-                }
-            }
-            .lineLimit(1)
         }
     }
 
@@ -149,11 +140,6 @@ struct AppletTableView: View {
     }
 
     // MARK: - Sorting
-
-    private var currentSort: AppletTableSort? {
-        let stored = AppletTableSort.valueID(of: node).flatMap { session.values[$0] }
-        return AppletTableSort.current(of: node, stored: stored, columns: columns.map(\.sort))
-    }
 
     /// The table offers every header to click; a pick on a column that does not sort is ignored.
     private var sortOrder: Binding<[AppletTableSort]> {
@@ -187,12 +173,5 @@ struct AppletTableView: View {
             set: { session.setValue(selection.value(of: $0, in: node.rows), for: node) }
         )
     }
-}
-
-private struct AppletCellHelp: ViewModifier {
-    let text: String?
-
-    @ViewBuilder func body(content: Content) -> some View {
-        if let text { content.help(text) } else { content }
-    }
+    #endif
 }
